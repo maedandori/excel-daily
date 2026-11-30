@@ -1,8 +1,8 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const invoke=(name,args)=>window.__TAURI__.core.invoke(name,args);
-const fields=['name','url','token','pattern','selected','day_sheet','night_sheet','startup','auto_update','remote_update','auto_save','auto_save_minutes','day','night','refresh','tomorrow'];
-const bools=new Set(['startup','auto_update','remote_update','auto_save']);
+const fields=['name','url','token','pattern','selected','day_sheet','night_sheet','startup','auto_update','remote_update','auto_save','auto_save_minutes','drying_enabled','drying_times','day','night','refresh','tomorrow'];
+const bools=new Set(['startup','auto_update','remote_update','auto_save','drying_enabled']);
 const hotkeys=['day','night','refresh','tomorrow'];
 const titles={general:['一般設定','端末とエージェントの動作を設定します。'],connection:['接続設定','Machine-control への接続情報を管理します。'],excel:['Excel 設定','対象のブックと勤務シートを指定します。'],keys:['ショートカット','キーボード操作をカスタマイズします。'],updates:['更新・管理','バージョンと翌日の予定を管理します。']};
 let ready=false,working=false,updating=false,dirty=false,statusBusy=false;

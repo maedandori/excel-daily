@@ -311,6 +311,7 @@ function FetchEvents($cfg, [string]$baseDir, [string]$shift,[int]$dateOffset=0) 
         }
         if ($null -eq $response.events) { throw "API応答に予定データがありません。Excelは変更しません。" }
         if ($null -ne $response.drying) { $script:DryingEntries=@($response.drying) }
+        if ($null -ne $response.drying_conditions) { $script:DryingConditions=$response.drying_conditions }
         return @($response.events)
     }
     $path = [string]$cfg.data_source.events_file
@@ -321,6 +322,7 @@ function FetchEvents($cfg, [string]$baseDir, [string]$shift,[int]$dateOffset=0) 
     $json = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($null -eq $json.events) { throw "予定データにevents配列がありません。" }
     if ($null -ne $json.drying) { $script:DryingEntries=@($json.drying) }
+    if ($null -ne $json.drying_conditions) { $script:DryingConditions=$json.drying_conditions }
     return @($json.events)
 }
 # Repair only visibly corrupted color labels in rows already tracked by Excel Daily.

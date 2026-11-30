@@ -1,6 +1,10 @@
 ﻿# Preserves manual entries and finds the Japanese drying table by its headers.
 # Excel cell helpers, MachineId, EventTime and ExcelTimeText are defined by update_excel.ps1.
 # Factory reference conditions are defaults even when an older settings.json has blank values.
+function FormatDryingRange([int]$minHours,[int]$maxHours){
+ if($minHours -eq $maxHours){return "${maxHours}h"}
+ return "${minHours}-${maxHours}h"
+}
 function GetDryingCondition($cfg,[string]$material){
  $defaults=@{
   'ABS'=@{temperature=80;duration='3-5h';max=5}
@@ -11,8 +15,15 @@ function GetDryingCondition($cfg,[string]$material){
   'ナイロン'=@{temperature=80;duration='6h';max=6}
  }
  $material=$material.Trim().Normalize([Text.NormalizationForm]::FormKC).ToUpperInvariant()
- if(!$defaults.ContainsKey($material)){return}
- $condition=$defaults[$material]
+ $condition=$null
+ if($script:DryingConditions -and $script:DryingConditions.PSObject.Properties[$material]){
+  $apiRule=$script:DryingConditions.PSObject.Properties[$material].Value
+  if($apiRule -and $null -ne $apiRule.temperature_c -and $null -ne $apiRule.min_hours -and $null -ne $apiRule.max_hours){
+   $condition=@{temperature=[int]$apiRule.temperature_c;duration=(FormatDryingRange ([int]$apiRule.min_hours) ([int]$apiRule.max_hours));max=[int]$apiRule.max_hours}
+  }
+ }
+ if(!$condition -and $defaults.ContainsKey($material)){$condition=$defaults[$material]}
+ if(!$condition){return}
  $rules=$cfg.drying.time_by_material
  if($rules -and $rules.PSObject.Properties[$material]){
   $value=[string]$rules.PSObject.Properties[$material].Value
@@ -30,7 +41,18 @@ function GetDryingCondition($cfg,[string]$material){
  }
  return $condition
 }
-function DryingTimeFromConfig($cfg,[object[]]$materials) {
+function DryingTimeFromConfig($cfg,[object[]]$materials,$entry=$null) {
+ if($entry -and $entry.PSObject.Properties['drying_plan'] -and @($entry.drying_plan).Count -gt 0){
+  $planValues=@()
+  foreach($p in @($entry.drying_plan)){
+   if($null -ne $p.min_hours -and $null -ne $p.max_hours){
+    $planValues+=(FormatDryingRange ([int]$p.min_hours) ([int]$p.max_hours))
+   }
+  }
+  $uniquePlan=@($planValues|Select-Object -Unique)
+  if($uniquePlan.Count -eq 1){return [string]$uniquePlan[0]}
+  if($planValues.Count -gt 0){return '要確認'}
+ }
  $values=@()
  foreach($material in @($materials)){
   $condition=GetDryingCondition $cfg ([string]$material)
@@ -41,9 +63,20 @@ function DryingTimeFromConfig($cfg,[object[]]$materials) {
  if($unique.Count -ne 1){return '要確認'}
  return [string]$unique[0]
 }
-function GetDryingPreparationDetail($cfg,[object[]]$materials,[string]$scheduledAt){
- $scheduled=[datetime]::MinValue
+function GetDryingPreparationDetail($cfg,[object[]]$materials,[string]$scheduledAt,$event=$null){
  $formats=[string[]]@('yyyy-MM-ddTHH:mm:ss','yyyy-MM-ddTHH:mm','yyyy-MM-dd HH:mm:ss','yyyy-MM-dd HH:mm')
+ if($event -and $event.PSObject.Properties['drying_plan'] -and @($event.drying_plan).Count -gt 0){
+  $items=@()
+  foreach($p in @($event.drying_plan)){
+   $start=[datetime]::MinValue
+   if([datetime]::TryParseExact([string]$p.drying_start_at,$formats,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$start)){
+    $dur=FormatDryingRange ([int]$p.min_hours) ([int]$p.max_hours)
+    $items+="$($p.material) $($p.temperature_c)℃ $dur / 乾燥開始 $($start.ToString('MM/dd HH:mm'))"
+   }
+  }
+  if($items.Count -gt 0){return $items}
+ }
+ $scheduled=[datetime]::MinValue
  if(![datetime]::TryParseExact($scheduledAt,$formats,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$scheduled)){return}
  foreach($material in @($materials|Select-Object -Unique)){
   $rule=GetDryingCondition $cfg ([string]$material)
@@ -193,7 +226,7 @@ function UpdateDryingTable {
    }
    # Only replace a previous managed placeholder or our own last value; keep manual edits.
    $oldDuration=[string](CellValue $sheet $durationCol $row)
-   $duration=DryingTimeFromConfig $cfg @($e.materials)
+   $duration=DryingTimeFromConfig $cfg @($e.materials) $e
    $managedDuration=$previous.auto_duration
    if(!$timeOnly -and ($oldDuration -eq '要確認' -or ($managedDuration -and $oldDuration -eq $managedDuration)) -and $duration -ne $oldDuration){
     PutTextValue $sheet $durationCol $row $duration
@@ -236,7 +269,7 @@ function UpdateDryingTable {
   PutTextValue $sheet $machineCol $row $machine
   PutValue $sheet $startCol $row $targetTime
   # Known factory conditions only. Unknown or incompatible mixed resins require confirmation.
-  $duration=DryingTimeFromConfig $cfg @($e.materials)
+  $duration=DryingTimeFromConfig $cfg @($e.materials) $e
   PutTextValue $sheet $durationCol $row $duration
   $occupied[$row]=$key
   $state[$key]=@{row=$row;scheduled_at=[string]$e.scheduled_at;auto_duration=$duration}
@@ -280,7 +313,7 @@ function GetScheduleDryingBadge($event,$cfg,[object[]]$entries){
  }
  $detail='乾燥'
  if($materials.Count){$detail+=': '+($materials -join ' / ')}
- $preparation=@(GetDryingPreparationDetail $cfg $materials ([string]$event.scheduled_at))
+ $preparation=@(GetDryingPreparationDetail $cfg $materials ([string]$event.scheduled_at) $event)
  if($preparation.Count){$detail+=' | '+($preparation -join ' | ')}
  return @{key='Drying';label='乾燥';short='乾';rgb=0x2626DC;marker='ExcelDaily managed drying badge';detail=$detail}
 }

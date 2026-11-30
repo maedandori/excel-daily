@@ -12,6 +12,7 @@ const LEGACY:&str=include_str!("../../scripts/settings_gui.ps1");
 const UPDATE_STATE:&str=include_str!("../../scripts/settings_update_state.ps1");
 const BRIDGE:&str=include_str!("agent-bridge.ps1");
 
+fn default_true()->bool{true}
 #[derive(Debug,Clone,Serialize,Deserialize)]
 struct SettingsForm {
     name:String, url:String, #[serde(default)] token:String, #[serde(default)] token_configured:bool,
@@ -19,6 +20,7 @@ struct SettingsForm {
     startup:bool, auto_update:bool, remote_update:bool,
     day:String, night:String, refresh:String, tomorrow:String,
     auto_save:bool, auto_save_minutes:Option<i64>,
+    #[serde(default="default_true")] drying_enabled:bool, #[serde(default)] drying_times:String,
 }
 #[cfg(windows)]
 mod dpapi {
@@ -137,7 +139,13 @@ fn to_form(v:&Value)->SettingsForm{
         day:canonical_hotkey(&text_at(v,"hotkeys","day","Ctrl+1")),
         night:canonical_hotkey(&text_at(v,"hotkeys","night","Ctrl+2")),
         refresh:canonical_hotkey(&text_at(v,"hotkeys","refresh","Ctrl+3")),
-        tomorrow:canonical_hotkey(&text_at(v,"hotkeys","tomorrow","Ctrl+4"))
+        tomorrow:canonical_hotkey(&text_at(v,"hotkeys","tomorrow","Ctrl+4")),
+        drying_enabled:flag(v,"drying","enabled",true),
+        drying_times:{
+            let mut items:Vec<String>=v["drying"]["time_by_material"].as_object().map(|m|m.iter().map(|(k,val)|format!("{}={}",k,val.as_str().unwrap_or(""))).collect()).unwrap_or_default();
+            items.sort();
+            items.join("\n")
+        }
     }
 }
 fn patch(v:&mut Value,group:&str,key:&str,value:Value)->Result<(),String>{
@@ -154,8 +162,16 @@ fn merge_form(mut v:Value,f:&SettingsForm)->Result<Value,String>{
     let keys=hotkeys::HotkeyOptions{day:f.day.clone(),night:f.night.clone(),refresh:f.refresh.clone(),tomorrow:f.tomorrow.clone()};
     hotkeys::validate_hotkeys(&keys).map_err(|_|"ショートカットキーが重複しているか無効です。")?;
     let minutes=f.auto_save_minutes.filter(|m|(1..=120).contains(m)).ok_or("自動保存間隔は1〜120分で指定してください。")?;
+    let mut drying_map=serde_json::Map::new();
+    for line in f.drying_times.lines().map(|l|l.trim()).filter(|l|!l.is_empty()){
+        let (k,val)=line.split_once('=').or_else(||line.split_once(':')).ok_or("乾燥時間は「材質=時間」形式で入力してください（例: ABS=3-5h）。")?;
+        let key=k.trim();
+        if key.is_empty()||key.len()>32{return Err("乾燥材質名が正しくありません。".into())}
+        drying_map.insert(key.to_owned(),json!(val.trim()));
+    }
     for (group,key,value) in [
         ("auto_save","enabled",json!(f.auto_save)),("auto_save","interval_minutes",json!(minutes)),
+        ("drying","enabled",json!(f.drying_enabled)),("drying","time_by_material",Value::Object(drying_map)),
         ("agent","display_name",json!(f.name.trim())),("agent","remote_update",json!(f.remote_update)),
         ("data_source","api_url",json!(f.url.trim())),
         ("workbook","filename_pattern",json!(f.pattern)),("workbook","selected_workbook",json!(f.selected)),
@@ -300,5 +316,19 @@ mod tests{
             f.url=bad.into();assert!(merge_form(v.clone(),&f).is_err());
         }
         assert_eq!(canonical_hotkey("ctrl+shift+3"),"Ctrl+Shift+3");
+    }
+    #[test]fn drying_settings_roundtrip(){
+        let v=parse_cfg(DEFAULT_CFG).unwrap();
+        let mut f=to_form(&v);
+        assert!(f.drying_enabled);
+        assert!(f.drying_times.contains("ABS=3-5h"));
+        f.drying_enabled=false;
+        f.drying_times="ABS=4-6h\nH-50=3h".into();
+        let saved=merge_form(v.clone(),&f).unwrap();
+        assert_eq!(saved["drying"]["enabled"],false);
+        assert_eq!(saved["drying"]["time_by_material"]["ABS"],"4-6h");
+        assert_eq!(saved["drying"]["time_by_material"]["H-50"],"3h");
+        f.drying_times="INVALID_LINE".into();
+        assert!(merge_form(v,&f).is_err());
     }
 }
