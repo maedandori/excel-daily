@@ -64,3 +64,24 @@ $legacy.drying_materials=@()
 if($null -ne (GetScheduleDryingBadge $legacy $cfg @())){throw 'Empty legacy materials must not create a badge'}
 if($main -notmatch 'GetScheduleDryingBadge \$event \$cfg'){throw 'Badge renderer must use API decision'}
 Write-Output 'DRYING_ALIAS_BADGE_TESTS_OK'
+
+# Alias-only records have no known drying duration, but must enter the table.
+$fn=$ast.Find({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'TestDryingEntryMaterials'},$true)
+if(!$fn){throw 'Missing drying table material validation'}
+Invoke-Expression $fn.Extent.Text
+$alias=[pscustomobject]@{materials=@();drying_required=$true}
+if(!(TestDryingEntryMaterials $alias)){throw 'Alias-only mold/color record must enter drying table'}
+if((DryingTimeFromConfig $cfg @()) -ne '要確認'){throw 'Unknown resin must require confirmation'}
+$alias.drying_required=$false
+if(TestDryingEntryMaterials $alias){throw 'Empty resin without positive decision must be rejected'}
+$alias.drying_required='true'
+if(TestDryingEntryMaterials $alias){throw 'String is not an explicit boolean decision'}
+$alias.drying_required=$true
+$alias.materials=$null
+if(TestDryingEntryMaterials $alias){throw 'Missing resin array must be rejected'}
+$alias.materials=@('ABS')
+if(!(TestDryingEntryMaterials $alias)){throw 'Existing resin records must remain valid'}
+$old=[pscustomobject]@{materials=@('PC')}
+if(!(TestDryingEntryMaterials $old)){throw 'Legacy nonempty resin array must remain valid'}
+if($ast.Extent.Text -notmatch 'TestDryingEntryMaterials \$e'){throw 'Table must use new validation'}
+Write-Output 'DRYING_ALIAS_TABLE_TESTS_OK'
