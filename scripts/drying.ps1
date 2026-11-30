@@ -61,6 +61,7 @@ function FindDryingRows($sheet,$cfg){
  $m=if($c -and $c.machine){[string]$c.machine}else{'AY'}
  $s=if($c -and $c.production_start){[string]$c.production_start}else{'AZ'}
  $d=if($c -and $c.drying_time){[string]$c.drying_time}else{'BA'}
+ if($m -notmatch '^[A-Z]{1,3}$' -or $s -notmatch '^[A-Z]{1,3}$' -or $d -notmatch '^[A-Z]{1,3}$'){throw '乾燥表の列設定が正しくありません。'}
  $title=if($cfg.drying -and $cfg.drying.header){[string]$cfg.drying.header}else{'乾燥原料必要'}
  $max=5
  if($cfg.drying -and $cfg.drying.max_entries){$max=[int]$cfg.drying.max_entries}

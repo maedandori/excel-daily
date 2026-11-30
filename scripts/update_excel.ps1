@@ -37,7 +37,7 @@ function PutTextValue($sheet,[string]$column,[int]$row,[string]$value){
  $cell=ExcelCell $sheet $column $row
  $nf=''
  try{$nf=[string]$cell.NumberFormat}catch{}
- if($nf -ne '@' -and $value -match '^[=+\-@\t\r]'){$cell.Value2="'"+$value}
+ if($nf -ne '@' -and $value -match '^[=+\-@\t\r\n]'){$cell.Value2="'"+$value}
  else{$cell.Value2=$value}
 }
 # Use the .NET COM dynamic binder with explicitly typed scalar values.
@@ -315,6 +315,7 @@ function FetchEvents($cfg, [string]$baseDir, [string]$shift,[int]$dateOffset=0) 
     }
     $path = [string]$cfg.data_source.events_file
     if (-not $path) { throw "データ取得先を設定してください（events_fileまたはapi_url）。" }
+    if ($path -match '^(\\\\|//)') { throw "events_fileにUNCパスは使用できません。" }
     if (-not [System.IO.Path]::IsPathRooted($path)) { $path = Join-Path $baseDir $path }
     if (-not (Test-Path -LiteralPath $path)) { throw "予定データが見つかりません: 「$path」。Excelは変更しません。" }
     $json = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
