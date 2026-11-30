@@ -36,3 +36,31 @@ if((@(GetDryingMaterialsForEvent $e $entries) -join ',') -ne 'PC,AS'){throw 'Col
 $e.scheduled_at='2026-11-25T11:00:00'
 if(@(GetDryingMaterialsForEvent $e $entries).Count -ne 0){throw 'Different schedule time must not get a badge'}
 Write-Output 'DRYING_IDENTITY_TESTS_OK'
+
+$fn=$ast.Find({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'GetScheduleDryingBadge'},$true)
+if(!$fn){throw 'Missing API-driven drying badge planner'}
+Invoke-Expression $fn.Extent.Text
+$cfg.drying.enabled=$true
+$event=[pscustomobject]@{kind='mold';drying_required=$true;drying_materials=@()}
+$tag=GetScheduleDryingBadge $event $cfg @()
+if($null -eq $tag -or $tag.label -ne '乾燥' -or $tag.detail -ne '乾燥'){throw 'Alias alone must produce one drying badge'}
+$event.kind='color'
+if($null -eq (GetScheduleDryingBadge $event $cfg @())){throw 'Color change must support alias badge'}
+$event.drying_required=$false
+$event.drying_materials=@('ABS')
+if($null -ne (GetScheduleDryingBadge $event $cfg @())){throw 'Explicit false must remove the badge, even with stale materials'}
+$event.drying_required=$true
+$tag=GetScheduleDryingBadge $event $cfg @()
+if($tag.detail -ne '乾燥: ABS'){throw 'Keep real material detail'}
+$event.kind='stamp'
+if($null -ne (GetScheduleDryingBadge $event $cfg @())){throw 'Stamp-only cannot add drying badge'}
+$event.kind='mold'
+$cfg.drying.enabled=$false
+if($null -ne (GetScheduleDryingBadge $event $cfg @())){throw 'Respect disabled drying setting'}
+$cfg.drying.enabled=$true
+$legacy=[pscustomobject]@{kind='mold';drying_materials=@('PC')}
+if($null -eq (GetScheduleDryingBadge $legacy $cfg @())){throw 'Legacy Worker material detection must keep working'}
+$legacy.drying_materials=@()
+if($null -ne (GetScheduleDryingBadge $legacy $cfg @())){throw 'Empty legacy materials must not create a badge'}
+if($main -notmatch 'GetScheduleDryingBadge \$event \$cfg'){throw 'Badge renderer must use API decision'}
+Write-Output 'DRYING_ALIAS_BADGE_TESTS_OK'

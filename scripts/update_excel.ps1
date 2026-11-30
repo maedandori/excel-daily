@@ -111,16 +111,8 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
   if($event.stamp_changed -eq $true){
    $tags+=@{key='Stamp';label='刻印替え';short='刻';rgb=0xB36325;marker='ExcelDaily managed stamp badge';detail='刻印替え'}
   }
-  $materials=@()
-  if($cfg.drying.enabled -ne $false){
-   $materials=@(GetDryingMaterialsForEvent $event @($script:DryingEntries) | Select-Object -Unique)
-   if($event.PSObject.Properties['drying_materials']){
-    $materials=@($event.drying_materials | Where-Object{$_ -in @('ABS','PS-TH21','PC','ナイロン','AS')} | Select-Object -Unique)
-   }
-  }
-  if($materials.Count){
-   $tags+=@{key='Drying';label='乾燥';short='乾';rgb=0x2626DC;marker='ExcelDaily managed drying badge';detail=('乾燥: '+($materials -join ' / '))}
-  }
+  $dryingBadge=GetScheduleDryingBadge $event $cfg @($script:DryingEntries)
+  if($null -ne $dryingBadge){$tags+= $dryingBadge}
   $active=@{}
   foreach($tag in $tags){$active[$tag.key]=$true}
   $markers=@{Color='ExcelDaily managed color badge';Stamp='ExcelDaily managed stamp badge';Drying='ExcelDaily managed drying badge'}

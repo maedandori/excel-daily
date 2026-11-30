@@ -164,3 +164,23 @@ function GetDryingMaterialsForEvent($event,[object[]]$entries){
   }
  }
 }
+
+# New Worker decides whether the change needs a badge; material names are only
+# informational. Old Workers and saved events still use the legacy contract.
+function GetScheduleDryingBadge($event,$cfg,[object[]]$entries){
+ if($cfg.drying.enabled -eq $false -or $event.kind -notin @('mold','color')){return}
+ $materials=@()
+ if($event.PSObject.Properties['drying_required']){
+  if($event.drying_required -isnot [bool] -or !$event.drying_required){return}
+  $materials=@($event.drying_materials | Where-Object{$_ -is [string] -and $_.Trim()} | Select-Object -Unique)
+ }else{
+  $materials=@(GetDryingMaterialsForEvent $event $entries | Select-Object -Unique)
+  if($event.PSObject.Properties['drying_materials']){
+   $materials=@($event.drying_materials | Where-Object{$_ -in @('ABS','PS-TH21','PC','ナイロン','AS')} | Select-Object -Unique)
+  }
+  if(!$materials.Count){return}
+ }
+ $detail='乾燥'
+ if($materials.Count){$detail+=': '+($materials -join ' / ')}
+ return @{key='Drying';label='乾燥';short='乾';rgb=0x2626DC;marker='ExcelDaily managed drying badge';detail=$detail}
+}
