@@ -748,8 +748,24 @@ foreach ($e in $events) {
         throw "予定にはid、machine、scheduled_atが必要です。"
     }
     $null = EventTime $e
+    $null = [datetime]::Parse([string]$e.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
     $usable += $e
 }
+# Validate the independent drying feed before any workbook mutation. Invalid
+# drying input never blocks the native mold/color events.
+$apiDate=ShiftDate $Shift $DateOffset
+$apiMoldCount=@($usable|Where-Object{$_.kind -eq 'mold'}).Count
+$apiColorCount=@($usable|Where-Object{$_.kind -eq 'color'}).Count
+$apiDryingCount=@($script:DryingEntries|Where-Object{$_.shift -eq $Shift}).Count
+$dryingInputStatus='ok'
+try {
+    $null=@(GetValidatedDryingEntries @($script:DryingEntries) $Shift)
+} catch {
+    $dryingInputStatus='invalid'
+    Write-Output "乾燥予定をスキップ: $($_.Exception.Message)"
+    $script:DryingEntries=@()
+}
+Write-Output "api_date=$apiDate; api_shift=$Shift; api_mold_count=$apiMoldCount; api_color_count=$apiColorCount; api_drying_count=$apiDryingCount; drying_input_status=$dryingInputStatus"
 $excel = [Runtime.InteropServices.Marshal]::GetActiveObject("Excel.Application")
 if ($null -eq $excel) { throw "Excelが起動していません。" }
 $book = PickWorkbook $excel $cfg $WorkbookFullName
@@ -829,7 +845,13 @@ if($fastWrites){
  try{$oldEvents=[bool]$excel.EnableEvents;$excel.EnableEvents=$false;$eventsChanged=$true}catch{}
 }
 try {
-foreach ($e in $ordered) {
+$tableStats=@{}
+# Each change table consumes only its own events. Drying never enters this loop.
+foreach($tableKind in @('mold','color')){
+$tableEvents=@($ordered|Where-Object{[string]$_.kind -eq $tableKind})
+$beforeAdded=$added;$beforeChanged=$changed;$beforeKept=$kept
+$matched=0;$skipped=0
+foreach ($e in $tableEvents) {
     $kind = [string]$e.kind
     $machine = [string]$e.machine
     $id = [string]$e.id
@@ -856,7 +878,8 @@ foreach ($e in $ordered) {
         $row = [int]$previous.row
         $previousMachine = CellValue $sheet $machineCol $row
         if ((MachineId $previousMachine) -eq (MachineId $machine)) {
-            if(TestScheduleRowMarked $sheet $machineCol $timeCol $row){$kept++;continue}
+            if(TestScheduleRowMarked $sheet $machineCol $timeCol $row){$kept++;$matched++;Write-Output "schedule_skip kind=$kind machine=$machine reason=marked";continue}
+            $matched++
             if(-not $TimeOnly){SetScheduleBadges $sheet $machineCol $row $e $cfg}
             if (-not (CanRefreshTrackedTime $e $past $carryover ([bool]$cfg.update_policy.preserve_past) $previous $now)) {
                 if (-not $TimeOnly -and $kind -eq 'color') { RepairColorIfBroken $sheet $cfg $e $row }
@@ -877,13 +900,15 @@ foreach ($e in $ordered) {
     }
     # If this same machine/change is already in the Excel sheet, only refresh
     # the time cell. Don't create a duplicate when the local ID mapping was lost.
-    $adopt=FindExistingSlot $sheet $cfg $e $state $book $start $step $count $ordered $now $when $carryover
+    $adopt=FindExistingSlot $sheet $cfg $e $state $book $start $step $count $tableEvents $now $when $carryover
     if($adopt -lt 0) {
         Write-Output "対応する行を特定できません: 種別=$kind / 設備=$machine / 予定=$id。変更しません。"
-        $kept++
+        $kept++;$skipped++
+        Write-Output "schedule_skip kind=$kind machine=$machine reason=ambiguous_row"
         continue
     }
     if($adopt -gt 0) {
+        $matched++
         if(TestScheduleRowMarked $sheet $machineCol $timeCol $adopt){$kept++;continue}
         SetScheduleBadges $sheet $machineCol $adopt $e $cfg
         $oldTime=ExcelTimeText $sheet $timeCol $adopt
@@ -902,7 +927,7 @@ foreach ($e in $ordered) {
     }
     # Full refresh can recover missing historical rows explicitly supplied by
     # the Worker; existing rows, uncertain matches and time-only stay protected.
-    if(-not (CanAppendScheduleEvent $e $past ([bool]$TimeOnly))){$kept++;continue}
+    if(-not (CanAppendScheduleEvent $e $past ([bool]$TimeOnly))){$kept++;$skipped++;Write-Output "schedule_skip kind=$kind machine=$machine reason=past_or_time_only";continue}
     $emptyRow = 0
     for ($i=[int]$nextSlot[$kind]; $i -lt $count; $i++) {
         $row = $start + ($i*$step)
@@ -914,6 +939,7 @@ foreach ($e in $ordered) {
     }
     if ($emptyRow -eq 0) {
         Write-Output "空き行がありません: 種別=$kind / 設備=$machine"
+        $skipped++
         continue
     }
     PutTextValue $sheet $machineCol $emptyRow $machine
@@ -934,15 +960,30 @@ foreach ($e in $ordered) {
     $state[$key] = @{row=$emptyRow; scheduled_at=[string]$e.scheduled_at}
     $added++
 }
-$dryingStats = UpdateDryingTable -sheet $sheet -cfg $cfg -book $book -state $state -now $now -timeOnly ([bool]$TimeOnly) -entries $script:DryingEntries -ResolvedShift $Shift
-$added += [int]$dryingStats.added
-$changed += [int]$dryingStats.updated
-$kept += [int]$dryingStats.preserved
+$tableStats[$tableKind]=@{added=($added-$beforeAdded);updated=($changed-$beforeChanged);preserved=($kept-$beforeKept);matched=$matched;skipped=$skipped}
+}
 $shiftDate=[datetime]::ParseExact((ShiftDate $Shift $DateOffset $now),'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
 $visiblePending=@(GetVisiblePendingSchedule $sheet $cfg $state $book $start $step $count $shiftDate $Shift $now @($ordered))
 MovePendingScheduleOrder $sheet $cfg $state $visiblePending
 RemoveUnusedScheduleBadges $sheet ([string]$cfg.columns.mold_machine) $start $step $count
 RemoveUnusedScheduleBadges $sheet ([string]$cfg.columns.color_machine) $start $step $count
+# Finish both schedule tables (including sorting) before touching drying cells.
+$dryingStats=@{added=0;updated=0;preserved=0;status=$dryingInputStatus}
+$dryingFailure=$null
+if($dryingInputStatus -eq 'ok'){
+ try {
+  $dryingStats = UpdateDryingTable -sheet $sheet -cfg $cfg -book $book -state $state -now $now -timeOnly ([bool]$TimeOnly) -entries $script:DryingEntries -ResolvedShift $Shift -ScheduleStart $start -ScheduleStep $step -ScheduleCount $count
+ } catch {
+  # A COM write may have partially changed the drying table. Keep the recovery
+  # lock and forbid auto-save; the two completed change tables remain intact.
+  $dryingFailure=$_.Exception.Message
+  $dryingStats=@{added=0;updated=0;preserved=0;status='write_error'}
+  Write-Output "乾燥表の更新に失敗: $dryingFailure"
+ }
+}
+$added += [int]$dryingStats.added
+$changed += [int]$dryingStats.updated
+$kept += [int]$dryingStats.preserved
 $pruneCutoff = $now.AddDays(-14)
 foreach ($stateKey in @($state.Keys)) {
     $entry = $state[$stateKey]
@@ -964,12 +1005,13 @@ try {
 } finally {
  Remove-Item -LiteralPath $tmpState -Force -ErrorAction SilentlyContinue
 }
-if ($cfg.update_policy.save_automatically -eq $true) {
+if (!$dryingFailure -and $cfg.update_policy.save_automatically -eq $true) {
     $book.Save()
 }
-Remove-Item -LiteralPath $recoveryLock -ErrorAction Stop
+if(!$dryingFailure){Remove-Item -LiteralPath $recoveryLock -ErrorAction Stop}
 $elapsed=[int]([DateTime]::UtcNow-$started).TotalMilliseconds
-Write-Output "date_offset=$DateOffset; shift=$Shift; Workbook=$($book.Name); sheet=$($sheet.Name); added=$added; updated_times=$changed; colored_cells=$colored; preserved=$kept; drying_badges=$script:DryingBadgeCount; reordered=$script:ReorderedCount; elapsed_ms=$elapsed; excel_saved=$($cfg.update_policy.save_automatically)"
+Write-Output "date_offset=$DateOffset; shift=$Shift; Workbook=$($book.Name); sheet=$($sheet.Name); added=$added; updated_times=$changed; colored_cells=$colored; preserved=$kept; drying_badges=$script:DryingBadgeCount; reordered=$script:ReorderedCount; elapsed_ms=$elapsed; excel_saved=$(!$dryingFailure -and $cfg.update_policy.save_automatically -eq $true); added_mold=$($tableStats.mold.added); added_color=$($tableStats.color.added); added_drying=$($dryingStats.added); updated_mold=$($tableStats.mold.updated); updated_color=$($tableStats.color.updated); updated_drying=$($dryingStats.updated); matched_mold=$($tableStats.mold.matched); matched_color=$($tableStats.color.matched); skipped_mold=$($tableStats.mold.skipped); skipped_color=$($tableStats.color.skipped); preserved_drying=$($dryingStats.preserved); drying_status=$($dryingStats.status)"
+if($dryingFailure){throw '型替え・色替えは更新済みですが、乾燥表の更新に失敗しました。Excelを保存せずに確認してください。'}
 } finally {
  [ExcelDailyComMessageFilter]::Revoke()
  if($eventsChanged){try{$excel.EnableEvents=$oldEvents}catch{}}

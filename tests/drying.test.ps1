@@ -85,3 +85,35 @@ $old=[pscustomobject]@{materials=@('PC')}
 if(!(TestDryingEntryMaterials $old)){throw 'Legacy nonempty resin array must remain valid'}
 if($ast.Extent.Text -notmatch 'TestDryingEntryMaterials \$e'){throw 'Table must use new validation'}
 Write-Output 'DRYING_ALIAS_TABLE_TESTS_OK'
+
+# Separation contract: a malformed drying row is rejected before Excel is opened.
+foreach($name in @('GetValidatedDryingEntries','TestDryingBoundsOverlap','TestDryingLayoutIsolation')){
+ $fn=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
+ if(!$fn){throw "Missing $name"}
+ Invoke-Expression $fn.Extent.Text
+}
+function EventTime($e){return [string]$e.time}
+$valid=[pscustomobject]@{id='14:drying:ORD';machine='14';shift='day';scheduled_at='2026-11-30T18:30:00';time='18:30';materials=@();drying_required=$true}
+if(@(GetValidatedDryingEntries @($valid) 'day').Count -ne 1){throw 'Alias drying validation failed'}
+$valid.materials=$null
+$rejected=$false
+try{$null=GetValidatedDryingEntries @($valid) 'day'}catch{$rejected=$true}
+if(!$rejected){throw 'Invalid drying feed must be rejected before writing'}
+$a=@{top=9;bottom=10;left=40;right=42}
+$b=@{top=10;bottom=11;left=42;right=44}
+$c=@{top=9;bottom=10;left=43;right=44}
+if(!(TestDryingBoundsOverlap $a $b)){throw 'Merged-cell overlap not detected'}
+if(TestDryingBoundsOverlap $a $c){throw 'Adjacent table falsely rejected'}
+# Mock actual merged range geometry. No installed Office required.
+$script:bounds=@{AN9=$a;AO9=@{top=9;bottom=10;left=43;right=43};AR9=@{top=9;bottom=10;left=44;right=44};AS9=@{top=9;bottom=10;left=45;right=45};AU9=@{top=9;bottom=10;left=46;right=46};AW9=@{top=9;bottom=10;left=47;right=47};AY9=@{top=9;bottom=10;left=51;right=51};AZ9=@{top=9;bottom=10;left=52;right=52};BA9=@{top=9;bottom=10;left=53;right=53}}
+function GetDryingCellBounds($sheet,$column,$row){return $script:bounds["$column$row"]}
+$layout=@{machine='AY';start='AZ';duration='BA';rows=@(9)}
+if(!(TestDryingLayoutIsolation $null $cfg $layout 9 2 1)){throw 'Independent drying table must remain writable'}
+$script:bounds.AY9=$b
+if(TestDryingLayoutIsolation $null $cfg $layout 9 2 1){throw 'Drying must not touch a merged schedule cell'}
+if($main.IndexOf('GetValidatedDryingEntries @($script:DryingEntries)') -gt $main.IndexOf('GetActiveObject("Excel.Application")')){throw 'Drying must be prevalidated before opening Excel'}
+if($main.IndexOf('MovePendingScheduleOrder $sheet $cfg $state $visiblePending') -gt $main.IndexOf('UpdateDryingTable -sheet')){throw 'Finish mold/color sorting before drying'}
+foreach($field in @('api_mold_count','api_color_count','api_drying_count','added_mold','added_color','added_drying','skipped_mold','skipped_color','drying_status')){
+ if(!$main.Contains($field)){throw "Missing independent diagnostic $field"}
+}
+Write-Output 'DRYING_ISOLATION_TESTS_OK'

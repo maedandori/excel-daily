@@ -52,27 +52,69 @@ function TestDryingEntryMaterials($entry){
  if($property.Value.Count -gt 0){return $true}
  return ($entry.drying_required -is [bool] -and $entry.drying_required)
 }
-function UpdateDryingTable {
- param($sheet,$cfg,$book,$state,[datetime]$now,[bool]$timeOnly,[object[]]$entries,[string]$ResolvedShift=$Shift)
- $stats=@{added=0;updated=0;preserved=0}
- if($cfg.drying -and $cfg.drying.enabled -eq $false){return $stats}
- if(!$entries -or $entries.Count -eq 0){return $stats}
+function GetValidatedDryingEntries([object[]]$entries,[string]$ResolvedShift){
  $usable=@()
  foreach($e in $entries){
   if([string]$e.shift -ne $ResolvedShift){continue}
   if(!$e.id -or !$e.machine -or !$e.scheduled_at -or !$e.time -or
      !(TestDryingEntryMaterials $e)){
-   throw '乾燥予定のデータ形式が正しくありません。Excelは変更しません。'
+   throw '乾燥予定のデータ形式が正しくありません。乾燥表は変更しません。'
   }
   $scheduled=[datetime]::Parse([string]$e.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
   $null=EventTime $e
   $usable+=@{data=$e;scheduled=$scheduled}
  }
- if(!$usable.Count){return $stats}
- $layout=FindDryingRows $sheet $cfg
- if($null -eq $layout){
-  Write-Output '乾燥原料必要の表を確認できないため、乾燥予定は変更しません。'
-  return $stats
+ return $usable
+}
+# Work with the actual merged range, not just the configured address.
+function GetDryingCellBounds($sheet,[string]$column,[int]$row){
+ $cell=ExcelCell $sheet $column $row
+ $range=$cell
+ if($cell.MergeCells){$range=$cell.MergeArea}
+ return @{top=[int]$range.Row;left=[int]$range.Column;bottom=([int]$range.Row+[int]$range.Rows.Count-1);right=([int]$range.Column+[int]$range.Columns.Count-1)}
+}
+function TestDryingBoundsOverlap($a,$b){
+ return ($a.top -le $b.bottom -and $a.bottom -ge $b.top -and $a.left -le $b.right -and $a.right -ge $b.left)
+}
+function TestDryingLayoutIsolation($sheet,$cfg,$layout,[int]$start,[int]$step,[int]$count){
+ $scheduleColumns=@($cfg.columns.mold_machine,$cfg.columns.mold_time,$cfg.columns.color_machine,$cfg.columns.color_time,$cfg.columns.color_before,$cfg.columns.color_after)
+ $dryColumns=@($layout.machine,$layout.start,$layout.duration)
+ if(@(($scheduleColumns+$dryColumns)|Where-Object{[string]$_ -notmatch '^[A-Z]{1,3}$'}).Count){return $false}
+ $protected=@()
+ for($i=0;$i -lt $count;$i++){
+  foreach($column in $scheduleColumns){$protected+=GetDryingCellBounds $sheet $column ($start+$i*$step)}
+ }
+ $seen=@()
+ foreach($row in @($layout.rows)){
+  foreach($column in $dryColumns){
+   $bounds=GetDryingCellBounds $sheet $column $row
+   foreach($other in @($protected+$seen)){
+    if(TestDryingBoundsOverlap $bounds $other){return $false}
+   }
+   $seen+= $bounds
+  }
+ }
+ return $true
+}
+function UpdateDryingTable {
+ param($sheet,$cfg,$book,$state,[datetime]$now,[bool]$timeOnly,[object[]]$entries,[string]$ResolvedShift=$Shift,[int]$ScheduleStart,[int]$ScheduleStep,[int]$ScheduleCount)
+ $stats=@{added=0;updated=0;preserved=0;status='ok'}
+ if($cfg.drying -and $cfg.drying.enabled -eq $false){$stats.status='disabled';return $stats}
+ $usable=@(GetValidatedDryingEntries $entries $ResolvedShift)
+ if(!$usable.Count){$stats.status='empty';return $stats}
+ try{
+  $layout=FindDryingRows $sheet $cfg
+  if($null -eq $layout){
+   Write-Host '乾燥原料必要の表を確認できないため、乾燥予定は変更しません。'
+   $stats.status='layout_missing';return $stats
+  }
+  if(!(TestDryingLayoutIsolation $sheet $cfg $layout $ScheduleStart $ScheduleStep $ScheduleCount)){
+   Write-Host '乾燥表が型替え・色替えのセル範囲と重複しています。乾燥表は変更しません。'
+   $stats.status='layout_overlap';return $stats
+  }
+ }catch{
+  Write-Host "乾燥表の位置を確認できません: $($_.Exception.Message)"
+  $stats.status='layout_error';return $stats
  }
  $slots=@($layout.rows)
  $machineCol=$layout.machine;$startCol=$layout.start;$durationCol=$layout.duration
@@ -128,7 +170,7 @@ function UpdateDryingTable {
    $stats.preserved++;continue
   }
   if($same.Count -gt 1){
-   Write-Output "乾燥予定の行が重複しています: $machine 号機 / $targetTime"
+   Write-Host "乾燥予定の行が重複しています: $machine 号機 / $targetTime"
    $stats.preserved++;continue
   }
   $row=0
@@ -141,7 +183,7 @@ function UpdateDryingTable {
    }
   }
   if(!$row){
-   Write-Output "乾燥原料の空き行がありません: $machine 号機"
+   Write-Host "乾燥原料の空き行がありません: $machine 号機"
    $stats.preserved++;continue
   }
   PutTextValue $sheet $machineCol $row $machine
