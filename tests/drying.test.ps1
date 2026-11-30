@@ -5,9 +5,17 @@ $ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path $source).P
 if($errors.Count){foreach($parseError in $errors){Write-Output ('PARSER_ERROR: '+$parseError.Message+' TEXT='+$parseError.Extent.Text+' LINE='+$parseError.Extent.StartLineNumber)};throw 'Drying script parsing failed on Windows PowerShell 5.1'}
 $fn=$ast.Find({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'DryingTimeFromConfig'},$true)
 if(!$fn){throw 'Missing DryingTimeFromConfig'}
-Invoke-Expression $fn.Extent.Text
+ . $source
 $cfg=Get-Content (Join-Path $PSScriptRoot '..\settings.json') -Raw -Encoding UTF8|ConvertFrom-Json
-if((DryingTimeFromConfig $cfg @('ABS')) -ne '要確認'){throw 'Unconfigured material cannot use assumed hours'}
+foreach($pair in @(@('ABS','3-5h'),@('AS','3-4h'),@('H-50','3h'),@('PS-TH21','3h'),@('PC','4-8h'),@('ナイロン','6h'))){
+ if((DryingTimeFromConfig $cfg @($pair[0])) -ne $pair[1]){throw "Incorrect factory duration: $($pair[0])"}
+}
+$cfg.drying.time_by_material.ABS=''
+if((DryingTimeFromConfig $cfg @('ABS')) -ne '3-5h'){throw 'Existing blank configuration must receive factory default'}
+if((DryingTimeFromConfig $cfg @('UNKNOWN')) -ne '要確認'){throw 'Unknown resin cannot use assumed hours'}
+$detail=@(GetDryingPreparationDetail $cfg @('ABS','PC') '2026-12-01T02:00:00')
+if($detail.Count -ne 2 -or $detail[0] -notmatch '80℃.*11/30 21:00' -or $detail[1] -notmatch '120℃.*11/30 18:00'){throw 'Incorrect previous-day preparation time'}
+if(@(GetDryingPreparationDetail $cfg @('PC') 'invalid').Count){throw 'Invalid production timestamp cannot create preparation time'}
 $cfg.drying.time_by_material.ABS='2h'
 if((DryingTimeFromConfig $cfg @('ABS')) -ne '2h'){throw 'Configured duration not written'}
 $cfg.drying.time_by_material.PC='3h'
