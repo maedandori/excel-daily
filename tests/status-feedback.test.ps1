@@ -23,6 +23,13 @@ Write-Output 'STATUS_FEEDBACK_TESTS_OK'
 $autosave=Get-Content -LiteralPath (Join-Path $root 'ribbon\WorkbookAutoSave.cs') -Raw -Encoding UTF8
 if($autosave -notmatch 'excel-daily-recovery\.lock' -or $autosave -notmatch 'excel-daily-busy\.lock'){throw 'Auto save must respect recovery and busy markers'}
 if($script -notmatch 'excel-daily-recovery\.lock'){throw 'Persistent recovery marker missing'}
-if($script.IndexOf('[IO.File]::WriteAllText($recoveryLock') -gt $script.IndexOf('foreach ($e in $ordered)')){throw 'Recovery marker must precede workbook changes'}
+$markerIndex=$script.IndexOf('[IO.File]::WriteAllText($recoveryLock')
+$tableLoopIndex=$script.IndexOf('foreach($tableKind in @(''mold'',''color''))')
+$eventLoopIndex=$script.IndexOf('foreach ($e in $tableEvents)')
+$dryingIndex=$script.IndexOf('UpdateDryingTable -sheet')
+if($markerIndex -lt 0 -or $tableLoopIndex -lt 0 -or $eventLoopIndex -lt 0 -or $dryingIndex -lt 0 -or
+   $markerIndex -ge $tableLoopIndex -or $tableLoopIndex -ge $eventLoopIndex -or $eventLoopIndex -ge $dryingIndex){
+ throw 'Recovery marker must precede both change tables and the independent drying table'
+}
 if($script.IndexOf('Remove-Item -LiteralPath $recoveryLock') -lt $script.IndexOf('$book.Save()')){throw 'Recovery marker removed too early'}
 Write-Output 'RECOVERY_GUARD_TESTS_OK'
