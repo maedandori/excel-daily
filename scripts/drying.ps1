@@ -44,6 +44,14 @@ function FindDryingRows($sheet,$cfg){
  }
  return @{rows=@($rows);machine=$m;start=$s;duration=$d}
 }
+# Explicit API decision permits an empty resin list, but not a missing/malformed one.
+function TestDryingEntryMaterials($entry){
+ $property=$entry.PSObject.Properties['materials']
+ if(!$property -or $property.Value -isnot [array]){return $false}
+ if(@($property.Value | Where-Object{$_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_)}).Count){return $false}
+ if($property.Value.Count -gt 0){return $true}
+ return ($entry.drying_required -is [bool] -and $entry.drying_required)
+}
 function UpdateDryingTable {
  param($sheet,$cfg,$book,$state,[datetime]$now,[bool]$timeOnly,[object[]]$entries,[string]$ResolvedShift=$Shift)
  $stats=@{added=0;updated=0;preserved=0}
@@ -53,7 +61,7 @@ function UpdateDryingTable {
  foreach($e in $entries){
   if([string]$e.shift -ne $ResolvedShift){continue}
   if(!$e.id -or !$e.machine -or !$e.scheduled_at -or !$e.time -or
-     !$e.materials -or @($e.materials).Count -eq 0){
+     !(TestDryingEntryMaterials $e)){
    throw '乾燥予定のデータ形式が正しくありません。Excelは変更しません。'
   }
   $scheduled=[datetime]::Parse([string]$e.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
