@@ -179,6 +179,7 @@ jobs:
           Copy-Item dist/excel-daily.exe, dist/excel-daily-settings.exe, excel-daily.exe.sha256, excel-daily-settings.exe.sha256, excel-daily-windows.zip, excel-daily-windows.zip.sha256 release-out/
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: excel-daily-windows
           path: release-out/*
   release:
