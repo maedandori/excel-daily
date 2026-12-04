@@ -1,0 +1,49 @@
+name: Test HONSYA163 local build
+on:
+  push:
+    branches: [test/honsya163-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: [self-hosted, Windows, X64, personal-build]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify runner
+        shell: powershell
+        run: |
+          if ($env:RUNNER_NAME -ne 'HONSYA163') { throw 'Unexpected runner' }
+          hostname
+      - name: Inspect required SDKs
+        shell: powershell
+        run: |
+          rustc --version
+          cargo --version
+          node --version
+          if (Get-Command pwsh -ErrorAction SilentlyContinue) { pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' } else { Write-Warning 'PowerShell 7 not installed' }
+          if (Get-Command dotnet -ErrorAction SilentlyContinue) { dotnet --list-sdks } else { Write-Warning '.NET SDK not installed' }
+      - name: Compile locally without publishing
+        shell: powershell
+        run: |
+          $mutex = New-Object System.Threading.Mutex($false, 'Global\MaedandoriLocalBuildTest')
+          $held = $false
+          try {
+            try { $held = $mutex.WaitOne([TimeSpan]::FromMinutes(80)) } catch [System.Threading.AbandonedMutexException] { $held = $true }
+            if (!$held) { throw 'Timed out waiting for shared build slot' }
+            cargo build --release --bin excel-daily --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'Command failed: cargo build --release --bin excel-daily --target x86_64-pc-windows-msvc' }
+            cargo build --manifest-path settings-tauri/Cargo.toml --release --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'Command failed: cargo build --manifest-path settings-tauri/Cargo.toml --release --target x86_64-pc-windows-msvc' }
+            if (!(Get-Command dotnet -ErrorAction SilentlyContinue)) { throw '.NET SDK required for Ribbon build' }
+            dotnet build ribbon/ExcelDailyRibbon.csproj --configuration Release
+            if ($LASTEXITCODE -ne 0) { throw 'Command failed: dotnet build ribbon/ExcelDailyRibbon.csproj --configuration Release' }
+            dotnet build tests/ribbon-contract-tests/RibbonContractTests.csproj --configuration Release
+            if ($LASTEXITCODE -ne 0) { throw 'Command failed: dotnet build tests/ribbon-contract-tests/RibbonContractTests.csproj --configuration Release' }
+          } finally {
+            if ($held) { $mutex.ReleaseMutex() }
+            $mutex.Dispose()
+          }
