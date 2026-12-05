@@ -12,6 +12,13 @@ runs:
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
+    - name: Configure writable DOTNET_ROOT in runner tool cache
+      shell: powershell
+      run: |
+        $dotnetDir = Join-Path $env:RUNNER_TOOL_CACHE 'dotnet'
+        New-Item -ItemType Directory -Force -Path $dotnetDir | Out-Null
+        "DOTNET_ROOT=$dotnetDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+        $dotnetDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding ascii
     - uses: actions/setup-dotnet@v4
       with:
         dotnet-version: '8.0.x'
