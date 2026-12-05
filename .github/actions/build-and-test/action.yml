@@ -103,7 +103,7 @@ runs:
       run: |
         $rootVersion=(Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
         $settingsVersion=(Select-String -Path settings-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-        $uiVersion=(Get-Content settings-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+        $uiVersion=(Get-Content settings-tauri/tauri.conf.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
         [xml]$ribbonProj = Get-Content ribbon/ExcelDailyRibbon.csproj -Raw
         $ribbonVersion = [string]$ribbonProj.Project.PropertyGroup.Version
         if($rootVersion -ne $settingsVersion -or $rootVersion -ne $uiVersion -or $rootVersion -ne $ribbonVersion){throw "Version mismatch: root=$rootVersion settings=$settingsVersion ui=$uiVersion ribbon=$ribbonVersion"}
