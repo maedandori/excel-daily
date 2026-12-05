@@ -2,11 +2,21 @@ name: Build and Test Excel Daily
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@stable
+    - name: Verify pre-installed Rust toolchain
+      shell: powershell
+      run: |
+        rustc --version
+        if ($LASTEXITCODE -ne 0) { throw 'rustc not found on runner' }
+        cargo --version
+        if ($LASTEXITCODE -ne 0) { throw 'cargo not found on runner' }
+    - uses: actions/setup-node@v4
       with:
-        targets: x86_64-pc-windows-msvc
+        node-version: '22'
+    - uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '8.0.x'
     - name: Validate Rust
-      shell: pwsh
+      shell: powershell
       run: cargo check --target x86_64-pc-windows-msvc
     - name: Validate PowerShell syntax, UTF-8 BOM, and duplicate functions (Windows PowerShell 5.1)
       shell: powershell
@@ -71,13 +81,13 @@ runs:
       shell: powershell
       run: .\tests\settings-update-state.test.ps1
     - name: Test Rust hotkey validation
-      shell: pwsh
+      shell: powershell
       run: cargo test --target x86_64-pc-windows-msvc
     - name: Build release with embedded icon
-      shell: pwsh
+      shell: powershell
       run: cargo build --release --bin excel-daily --target x86_64-pc-windows-msvc
     - name: Test Tauri Settings and Ribbon configuration and build
-      shell: pwsh
+      shell: powershell
       run: |
         $rootVersion=(Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
         $settingsVersion=(Select-String -Path settings-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
@@ -92,7 +102,7 @@ runs:
         cargo build --manifest-path settings-tauri/Cargo.toml --release --target x86_64-pc-windows-msvc
         if($LASTEXITCODE -ne 0){throw 'Tauri Settings build failed'}
     - name: Build Excel 2019 Ribbon Add-in (x86 and x64, VBA-free)
-      shell: pwsh
+      shell: powershell
       run: |
         dotnet build ribbon/ExcelDailyRibbon.csproj --configuration Release
         if ($LASTEXITCODE -ne 0) { throw 'Ribbon build failed' }
@@ -103,7 +113,7 @@ runs:
           throw "Expected one packed Ribbon XLL per Excel bitness, found x86=$($x86.Count) x64=$($x64.Count)"
         }
     - name: Test workbook Shape and auto-save contracts without installed Excel
-      shell: pwsh
+      shell: powershell
       run: |
         dotnet build tests/ribbon-contract-tests/RibbonContractTests.csproj --configuration Release
         if ($LASTEXITCODE -ne 0) { throw 'Ribbon contract build failed' }
