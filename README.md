@@ -462,3 +462,29 @@ Excel 設定で自動保存の有効/無効と間隔（1〜120分、既定15分�
 
 ## Version display
 Excel Daily uses the `edX.Y.Z` version label and GitHub release title. Cargo, update commands, and agent presence retain numeric versions. The updater accepts both `vX.Y.Z` and `edX.Y.Z` GitHub tags, but releases retain the old `v` tag until installed agents have migrated.
+
+## Excel Daily v0.3.35 — planned production pauses (停止)
+
+The Machine Control API may return an optional `stops[]` array alongside
+the **unchanged** `events[]` (mold/color). Each stop has a stable `id`,
+`kind:"stop"`, `machine`, `shift`, `scheduled_at`, `time`, and `reason`.
+Older Excel Agents ignore the new field. The updated Agent displays a red
+managed **停止** Shape beside the machine number in the existing mold-side
+schedule table (AN/AO by default); it never masquerades as a 型替え event.
+A stop consumes its own available schedule row without overwriting a mold
+or color row. All existing manual shapes and past entries remain protected.
+
+Example: machine 5 has a production order ending 2026-12-09 05:00,
+followed by `生産調整(12/8スタート) 17号機待ち` (04:56–05:56).
+The stop is displayed at the **actual preceding production end (05:00)**,
+not at the overlapping waiting row start. When an eligible live quantity/cycle
+forecast is available, the stop Shape's time follows that forecast.
+Ctrl+3 refreshes previously tracked stop times but never creates new Shapes.
+Production is **not** stopped by Excel; this is display-only.
+
+A blocked drawing sheet or insufficient Shape space leaves the stop slot
+unchanged. Stable managed Shape identity avoids duplicates during repeated
+refreshes. Old versions of the API without `stops[]` are supported.
+
+No new network request, storage migration, or worker schedule recalculation
+is required.
