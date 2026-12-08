@@ -105,17 +105,20 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
   $cell=ExcelCell $sheet $column $row
   if($cell.MergeCells){$cell=$cell.MergeArea}
   $tags=@()
+  if($event.kind -eq 'stop'){
+   $tags+=@{key='Stop';label='停止';short='停';rgb=0x3333DA;marker='ExcelDaily managed stop badge';detail=([string]$event.id+' | '+[string]$event.reason)}
+  }
   if($event.kind -eq 'mold' -and $event.color_changed -eq $true){
    $tags+=@{key='Color';label='色替え';short='色';rgb=0x0067F9;marker='ExcelDaily managed color badge';detail='色替え'}
   }
   if($event.stamp_changed -eq $true){
    $tags+=@{key='Stamp';label='刻印替え';short='刻';rgb=0xB36325;marker='ExcelDaily managed stamp badge';detail='刻印替え'}
   }
-  $dryingBadge=GetScheduleDryingBadge $event $cfg @($script:DryingEntries)
+  $dryingBadge=if($event.kind -ne 'stop'){GetScheduleDryingBadge $event $cfg @($script:DryingEntries)}else{$null}
   if($null -ne $dryingBadge){$tags+= $dryingBadge}
   $active=@{}
   foreach($tag in $tags){$active[$tag.key]=$true}
-  $markers=@{Color='ExcelDaily managed color badge';Stamp='ExcelDaily managed stamp badge';Drying='ExcelDaily managed drying badge'}
+  $markers=@{Color='ExcelDaily managed color badge';Stamp='ExcelDaily managed stamp badge';Drying='ExcelDaily managed drying badge';Stop='ExcelDaily managed stop badge'}
   foreach($key in $markers.Keys){
    $shape=$null
    try{$shape=$sheet.Shapes.Item("ExcelDaily_${key}Badge_${column}_${row}")}catch{}
@@ -165,11 +168,14 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
    if($tag.key -eq 'Drying'){$script:DryingBadgeCount++}
    $top+=$layout.step
   }
- }catch{Write-Output "予定マーク更新失敗: $column$row / $($_.Exception.Message)"}
+ }catch{
+   if([string]$event.kind -eq 'stop'){throw "停止Shapeの作成に失敗しました。保存せずに確認してください: $column$row / $($_.Exception.Message)"}
+   Write-Output "予定マーク更新失敗: $column$row / $($_.Exception.Message)"
+  }
 }
 function RemoveUnusedScheduleBadges($sheet,[string]$column,[int]$start,[int]$step,[int]$count){
  if($TimeOnly){return}
- $markers=@{Color='ExcelDaily managed color badge';Stamp='ExcelDaily managed stamp badge';Drying='ExcelDaily managed drying badge'}
+ $markers=@{Color='ExcelDaily managed color badge';Stamp='ExcelDaily managed stamp badge';Drying='ExcelDaily managed drying badge';Stop='ExcelDaily managed stop badge'}
  for($i=0;$i -lt $count;$i++){
   $row=$start+$i*$step
   if((CellValue $sheet $column $row) -ne ''){continue}
@@ -284,6 +290,7 @@ function Resolve-ExcelDailyToken([string]$raw) {
 }
 function FetchEvents($cfg, [string]$baseDir, [string]$shift,[int]$dateOffset=0) {
     $script:DryingEntries=@()
+    $script:StopEntries=@()
     $url = [string]$cfg.data_source.api_url
     if ($url) {
         $token = Resolve-ExcelDailyToken ([string]$cfg.data_source.api_token)
@@ -311,6 +318,7 @@ function FetchEvents($cfg, [string]$baseDir, [string]$shift,[int]$dateOffset=0) 
         }
         if ($null -eq $response.events) { throw "API応答に予定データがありません。Excelは変更しません。" }
         if ($null -ne $response.drying) { $script:DryingEntries=@($response.drying) }
+        if ($null -ne $response.stops) { $script:StopEntries=@($response.stops) }
         if ($null -ne $response.drying_conditions) { $script:DryingConditions=$response.drying_conditions }
         return @($response.events)
     }
@@ -322,6 +330,7 @@ function FetchEvents($cfg, [string]$baseDir, [string]$shift,[int]$dateOffset=0) 
     $json = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($null -eq $json.events) { throw "予定データにevents配列がありません。" }
     if ($null -ne $json.drying) { $script:DryingEntries=@($json.drying) }
+    if ($null -ne $json.stops) { $script:StopEntries=@($json.stops) }
     if ($null -ne $json.drying_conditions) { $script:DryingConditions=$json.drying_conditions }
     return @($json.events)
 }
@@ -402,10 +411,26 @@ function FindExistingSlot($sheet,$cfg,$event,$state,$book,[int]$start,[int]$step
                           [object[]]$ordered,[datetime]$now,[datetime]$scheduled,[bool]$carryover) {
     $kind=[string]$event.kind
     $machine=[string]$event.machine
-    $machineCol=if($kind -eq 'mold'){[string]$cfg.columns.mold_machine}else{[string]$cfg.columns.color_machine}
-    $timeCol=if($kind -eq 'mold'){[string]$cfg.columns.mold_time}else{[string]$cfg.columns.color_time}
+    $machineCol=if($kind -in @('mold','stop')){[string]$cfg.columns.mold_machine}else{[string]$cfg.columns.color_machine}
+    $timeCol=if($kind -in @('mold','stop')){[string]$cfg.columns.mold_time}else{[string]$cfg.columns.color_time}
     $targetTime=([TimeSpan]::Parse((EventTime $event))).ToString('hh\:mm')
     $prefix="$($book.FullName)|$($sheet.Name)|$kind|"
+    if($kind -eq 'stop'){
+     # Only adopt a positively identified ExcelDaily Stop shape, not a mold row.
+     $found=@()
+     for($i=0;$i -lt $count;$i++){
+      $r=$start+$i*$step
+      if((MachineId (CellValue $sheet $machineCol $r)) -ne (MachineId $machine)){continue}
+      $badge=$null
+      try{$badge=$sheet.Shapes.Item("ExcelDaily_StopBadge_${machineCol}_${r}")}catch{}
+      if($null -ne $badge -and $badge.AlternativeText -eq 'ExcelDaily managed stop badge' -and
+         [string]$badge.Title -like ([WildcardPattern]::Escape([string]$event.id)+' | *')){$found+= $r}
+      elseif((ExcelTimeText $sheet $timeCol $r) -eq $targetTime){return -1}
+     }
+     if($found.Count -eq 1){return [int]$found[0]}
+     if($found.Count -gt 1){return -1}
+     return 0
+    }
     $incoming=@($ordered|Where-Object{
         [string]$_.kind -eq $kind -and (MachineId ([string]$_.machine)) -eq (MachineId $machine)
     })
@@ -428,6 +453,11 @@ function FindExistingSlot($sheet,$cfg,$event,$state,$book,[int]$start,[int]$step
         $row=$start+$i*$step
         if($occupied.ContainsKey($row)) { continue }
         if((MachineId (CellValue $sheet $machineCol $row)) -ne (MachineId $machine)){continue}
+        if($kind -eq 'mold'){
+         $stopBadge=$null
+         try{$stopBadge=$sheet.Shapes.Item("ExcelDaily_StopBadge_${machineCol}_${row}")}catch{}
+         if($null -ne $stopBadge -and $stopBadge.AlternativeText -eq 'ExcelDaily managed stop badge'){continue}
+        }
         $time=ExcelTimeText $sheet $timeCol $row
         if(-not $time){$unresolved=$true;continue}
         if($stale.ContainsKey($row) -and ($incoming.Count -ne 1 -or (!$carryover -and !(TimeStillPending $time $scheduled $now)))){
@@ -575,7 +605,7 @@ function MovePendingScheduleOrder($sheet,$cfg,$state,[object[]]$pending){
    $columns+=@($colorColumns)
   }
   if(@($columns|Where-Object{!$_}).Count -or @($columns|Select-Object -Unique).Count -ne $columns.Count){continue}
-  $markers=@{Color='ExcelDaily managed color badge';Stamp='ExcelDaily managed stamp badge';Drying='ExcelDaily managed drying badge'}
+  $markers=@{Color='ExcelDaily managed color badge';Stamp='ExcelDaily managed stamp badge';Drying='ExcelDaily managed drying badge';Stop='ExcelDaily managed stop badge'}
   $snap=@{}
   $shapes=@()
   $completionMarks=@()
@@ -708,8 +738,10 @@ function MovePendingScheduleOrder($sheet,$cfg,$state,[object[]]$pending){
   $rowMap=@{}
   foreach($move in $moving){$rowMap[[int]$move.item.row]=[int]$move.destination}
   $prefix=[string]$moving[0].item.prefix
+  $stopPrefix=if($kind -eq 'mold'){$prefix -replace '\|mold\|$','|stop|'}else{''}
   foreach($key in @($state.Keys)){
-   if(!$prefix -or !([string]$key).StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){continue}
+   if(!$prefix -or (-not ([string]$key).StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
+       (-not $stopPrefix -or -not ([string]$key).StartsWith($stopPrefix,[StringComparison]::OrdinalIgnoreCase)))){continue}
    $old=$state[$key]
    if($old.row -and $rowMap.ContainsKey([int]$old.row)){
     $old.row=$rowMap[[int]$old.row]
@@ -754,6 +786,17 @@ foreach ($e in $events) {
     $null = [datetime]::Parse([string]$e.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
     $usable += $e
 }
+# Production stops are optional independent events, never mold/color changes.
+$usableStops=@()
+foreach($stop in @($script:StopEntries)){
+ if([string]$stop.shift -ne $Shift){continue}
+ if([string]$stop.kind -ne 'stop' -or !$stop.id -or !$stop.machine -or !$stop.scheduled_at){
+  throw '停止予定にはid、machine、scheduled_at、kind=stopが必要です。'
+ }
+ $null=EventTime $stop
+ $null=[datetime]::Parse([string]$stop.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
+ $usableStops+= $stop
+}
 # Validate the independent drying feed before any workbook mutation. Invalid
 # drying input never blocks the native mold/color events.
 $apiDate=ShiftDate $Shift $DateOffset
@@ -768,7 +811,7 @@ try {
     Write-Output "乾燥予定をスキップ: $($_.Exception.Message)"
     $script:DryingEntries=@()
 }
-Write-Output "api_date=$apiDate; api_shift=$Shift; api_mold_count=$apiMoldCount; api_color_count=$apiColorCount; api_drying_count=$apiDryingCount; drying_input_status=$dryingInputStatus"
+Write-Output "api_date=$apiDate; api_shift=$Shift; api_mold_count=$apiMoldCount; api_color_count=$apiColorCount; api_stop_count=$($usableStops.Count); api_drying_count=$apiDryingCount; drying_input_status=$dryingInputStatus"
 $excel = [Runtime.InteropServices.Marshal]::GetActiveObject("Excel.Application")
 if ($null -eq $excel) { throw "Excelが起動していません。" }
 $book = PickWorkbook $excel $cfg $WorkbookFullName
@@ -794,10 +837,12 @@ $changed = 0
 $added = 0
 $kept = 0
 $now = [DateTime]::Now
-$ordered = @($usable | Sort-Object { [datetime]::Parse([string]$_.scheduled_at, [Globalization.CultureInfo]::InvariantCulture) })
+$allScheduleEvents=@($usable)+@($usableStops)
+$ordered = @($allScheduleEvents | Sort-Object { [datetime]::Parse([string]$_.scheduled_at, [Globalization.CultureInfo]::InvariantCulture) })
 $started=[DateTime]::UtcNow
 $colored=0
 $nextSlot=@{mold=0;color=0}
+$stopAdded=0
 $script:DryingBadgeCount=0
 $script:ReorderedCount=0
 if (-not ('ExcelDailyComMessageFilter' -as [type])) {
@@ -851,16 +896,19 @@ try {
 $tableStats=@{}
 # Each change table consumes only its own events. Drying never enters this loop.
 foreach($tableKind in @('mold','color')){
-$tableEvents=@($ordered|Where-Object{[string]$_.kind -eq $tableKind})
+$tableEvents=@($ordered|Where-Object{[string]$_.kind -eq $tableKind -or ($tableKind -eq 'mold' -and [string]$_.kind -eq 'stop')})
 $beforeAdded=$added;$beforeChanged=$changed;$beforeKept=$kept
 $matched=0;$skipped=0
 foreach ($e in $tableEvents) {
     $kind = [string]$e.kind
+    if($kind -eq 'stop' -and $sheet.ProtectDrawingObjects){
+       $kept++;Write-Output '停止Shapeを描画できない保護シートです。予定を変更しません。';continue
+    }
     $machine = [string]$e.machine
     $id = [string]$e.id
     $key = "$($book.FullName)|$($sheet.Name)|$kind|$id"
-    $machineCol = if ($kind -eq "mold") { [string]$cfg.columns.mold_machine } else { [string]$cfg.columns.color_machine }
-    $timeCol = if ($kind -eq "mold") { [string]$cfg.columns.mold_time } else { [string]$cfg.columns.color_time }
+    $machineCol = if ($kind -in @("mold","stop")) { [string]$cfg.columns.mold_machine } else { [string]$cfg.columns.color_machine }
+    $timeCol = if ($kind -in @("mold","stop")) { [string]$cfg.columns.mold_time } else { [string]$cfg.columns.color_time }
     $when = [DateTime]::Parse([string]$e.scheduled_at, [System.Globalization.CultureInfo]::InvariantCulture)
     $completed = ($e.completed -eq $true)
     $handoverStatuses = @('100','410','440','490')
@@ -932,11 +980,11 @@ foreach ($e in $tableEvents) {
     # the Worker; existing rows, uncertain matches and time-only stay protected.
     if(-not (CanAppendScheduleEvent $e $past ([bool]$TimeOnly))){$kept++;$skipped++;Write-Output "schedule_skip kind=$kind machine=$machine reason=past_or_time_only";continue}
     $emptyRow = 0
-    for ($i=[int]$nextSlot[$kind]; $i -lt $count; $i++) {
+    for ($i=[int]$nextSlot[$tableKind]; $i -lt $count; $i++) {
         $row = $start + ($i*$step)
         if ((CellValue $sheet $machineCol $row) -eq "" -and (CellValue $sheet $timeCol $row) -eq "") {
             $emptyRow = $row
-            $nextSlot[$kind]=$i+1
+            $nextSlot[$tableKind]=$i+1
             break
         }
     }
@@ -944,6 +992,16 @@ foreach ($e in $tableEvents) {
         Write-Output "空き行がありません: 種別=$kind / 設備=$machine"
         $skipped++
         continue
+    }
+    # A stop must fit its full 停止 badge; don't create a phantom schedule row.
+    if($kind -eq 'stop'){
+     $stopCell=ExcelCell $sheet $machineCol $emptyRow
+     if($stopCell.MergeCells){$stopCell=$stopCell.MergeArea}
+     $machineWidth=[Math]::Max(14.0,([string]$machine).Length*[double]$stopCell.Font.Size*0.8+5)
+     $badgeLayout=GetScheduleBadgeLayout ([double]$stopCell.Width) ([double]$stopCell.Height) $machineWidth 1
+     if($null -eq $badgeLayout -or $badgeLayout.width -lt 14){
+      $skipped++;Write-Output "停止Shapeの表示領域が不足しています: $machineCol$emptyRow";continue
+     }
     }
     PutTextValue $sheet $machineCol $emptyRow $machine
     PutValue $sheet $timeCol $emptyRow (EventTime $e)
@@ -962,6 +1020,7 @@ foreach ($e in $tableEvents) {
     }
     $state[$key] = @{row=$emptyRow; scheduled_at=[string]$e.scheduled_at}
     $added++
+    if($kind -eq "stop"){$stopAdded++}
 }
 $tableStats[$tableKind]=@{added=($added-$beforeAdded);updated=($changed-$beforeChanged);preserved=($kept-$beforeKept);matched=$matched;skipped=$skipped}
 }
@@ -1013,7 +1072,7 @@ if (!$dryingFailure -and $cfg.update_policy.save_automatically -eq $true) {
 }
 if(!$dryingFailure){Remove-Item -LiteralPath $recoveryLock -ErrorAction Stop}
 $elapsed=[int]([DateTime]::UtcNow-$started).TotalMilliseconds
-Write-Output "date_offset=$DateOffset; shift=$Shift; Workbook=$($book.Name); sheet=$($sheet.Name); added=$added; updated_times=$changed; colored_cells=$colored; preserved=$kept; drying_badges=$script:DryingBadgeCount; reordered=$script:ReorderedCount; elapsed_ms=$elapsed; excel_saved=$(!$dryingFailure -and $cfg.update_policy.save_automatically -eq $true); added_mold=$($tableStats.mold.added); added_color=$($tableStats.color.added); added_drying=$($dryingStats.added); updated_mold=$($tableStats.mold.updated); updated_color=$($tableStats.color.updated); updated_drying=$($dryingStats.updated); matched_mold=$($tableStats.mold.matched); matched_color=$($tableStats.color.matched); skipped_mold=$($tableStats.mold.skipped); skipped_color=$($tableStats.color.skipped); preserved_drying=$($dryingStats.preserved); drying_status=$($dryingStats.status)"
+Write-Output "date_offset=$DateOffset; shift=$Shift; Workbook=$($book.Name); sheet=$($sheet.Name); added=$added; updated_times=$changed; colored_cells=$colored; preserved=$kept; drying_badges=$script:DryingBadgeCount; reordered=$script:ReorderedCount; elapsed_ms=$elapsed; excel_saved=$(!$dryingFailure -and $cfg.update_policy.save_automatically -eq $true); added_mold=$($tableStats.mold.added-$stopAdded); added_stop=$stopAdded; added_color=$($tableStats.color.added); added_drying=$($dryingStats.added); updated_mold=$($tableStats.mold.updated); updated_color=$($tableStats.color.updated); updated_drying=$($dryingStats.updated); matched_mold=$($tableStats.mold.matched); matched_color=$($tableStats.color.matched); skipped_mold=$($tableStats.mold.skipped); skipped_color=$($tableStats.color.skipped); preserved_drying=$($dryingStats.preserved); drying_status=$($dryingStats.status)"
 if($dryingFailure){throw '型替え・色替えは更新済みですが、乾燥表の更新に失敗しました。Excelを保存せずに確認してください。'}
 } finally {
  [ExcelDailyComMessageFilter]::Revoke()
