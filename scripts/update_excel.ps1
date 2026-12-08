@@ -106,7 +106,7 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
   if($cell.MergeCells){$cell=$cell.MergeArea}
   $tags=@()
   if($event.kind -eq 'stop'){
-   $tags+=@{key='Stop';label='停止';short='停';rgb=0x3333DA;marker='ExcelDaily managed stop badge';detail=[string]$event.reason}
+   $tags+=@{key='Stop';label='停止';short='停';rgb=0x3333DA;marker='ExcelDaily managed stop badge';detail=([string]$event.id+' | '+[string]$event.reason)}
   }
   if($event.kind -eq 'mold' -and $event.color_changed -eq $true){
    $tags+=@{key='Color';label='色替え';short='色';rgb=0x0067F9;marker='ExcelDaily managed color badge';detail='色替え'}
@@ -168,7 +168,10 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
    if($tag.key -eq 'Drying'){$script:DryingBadgeCount++}
    $top+=$layout.step
   }
- }catch{Write-Output "予定マーク更新失敗: $column$row / $($_.Exception.Message)"}
+ }catch{
+   if([string]$event.kind -eq 'stop'){throw "停止Shapeの作成に失敗しました。保存せずに確認してください: $column$row / $($_.Exception.Message)"}
+   Write-Output "予定マーク更新失敗: $column$row / $($_.Exception.Message)"
+  }
 }
 function RemoveUnusedScheduleBadges($sheet,[string]$column,[int]$start,[int]$step,[int]$count){
  if($TimeOnly){return}
@@ -420,7 +423,8 @@ function FindExistingSlot($sheet,$cfg,$event,$state,$book,[int]$start,[int]$step
       if((MachineId (CellValue $sheet $machineCol $r)) -ne (MachineId $machine)){continue}
       $badge=$null
       try{$badge=$sheet.Shapes.Item("ExcelDaily_StopBadge_${machineCol}_${r}")}catch{}
-      if($null -ne $badge -and $badge.AlternativeText -eq 'ExcelDaily managed stop badge'){$found+= $r}
+      if($null -ne $badge -and $badge.AlternativeText -eq 'ExcelDaily managed stop badge' -and
+         [string]$badge.Title -like ([WildcardPattern]::Escape([string]$event.id)+' | *')){$found+= $r}
       elseif((ExcelTimeText $sheet $timeCol $r) -eq $targetTime){return -1}
      }
      if($found.Count -eq 1){return [int]$found[0]}
@@ -449,6 +453,11 @@ function FindExistingSlot($sheet,$cfg,$event,$state,$book,[int]$start,[int]$step
         $row=$start+$i*$step
         if($occupied.ContainsKey($row)) { continue }
         if((MachineId (CellValue $sheet $machineCol $row)) -ne (MachineId $machine)){continue}
+        if($kind -eq 'mold'){
+         $stopBadge=$null
+         try{$stopBadge=$sheet.Shapes.Item("ExcelDaily_StopBadge_${machineCol}_${row}")}catch{}
+         if($null -ne $stopBadge -and $stopBadge.AlternativeText -eq 'ExcelDaily managed stop badge'){continue}
+        }
         $time=ExcelTimeText $sheet $timeCol $row
         if(-not $time){$unresolved=$true;continue}
         if($stale.ContainsKey($row) -and ($incoming.Count -ne 1 -or (!$carryover -and !(TimeStillPending $time $scheduled $now)))){
@@ -983,6 +992,16 @@ foreach ($e in $tableEvents) {
         Write-Output "空き行がありません: 種別=$kind / 設備=$machine"
         $skipped++
         continue
+    }
+    # A stop must fit its full 停止 badge; don't create a phantom schedule row.
+    if($kind -eq 'stop'){
+     $stopCell=ExcelCell $sheet $machineCol $emptyRow
+     if($stopCell.MergeCells){$stopCell=$stopCell.MergeArea}
+     $machineWidth=[Math]::Max(14.0,([string]$machine).Length*[double]$stopCell.Font.Size*0.8+5)
+     $badgeLayout=GetScheduleBadgeLayout ([double]$stopCell.Width) ([double]$stopCell.Height) $machineWidth 1
+     if($null -eq $badgeLayout -or $badgeLayout.width -lt 14){
+      $skipped++;Write-Output "停止Shapeの表示領域が不足しています: $machineCol$emptyRow";continue
+     }
     }
     PutTextValue $sheet $machineCol $emptyRow $machine
     PutValue $sheet $timeCol $emptyRow (EventTime $e)
