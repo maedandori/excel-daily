@@ -4,9 +4,9 @@ $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw ($errors|Out-String)}
 foreach($must in @(
- "key='Stop';label='停止'","ExcelDaily managed stop badge",
- "if($kind -eq 'stop')","api_stop_count=","$script:StopEntries=@()",
- "SetScheduleBadges $sheet $machineCol $emptyRow $e $cfg"
+ 'key=''Stop'';label=''停止''','ExcelDaily managed stop badge',
+ 'if($kind -eq ''stop'')','api_stop_count=','$script:StopEntries=@()',
+ 'SetScheduleBadges $sheet $machineCol $emptyRow $e $cfg'
 )){
  if(-not $source.Contains($must)){throw "Missing Stop shape contract: $must"}
 }
