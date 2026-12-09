@@ -508,3 +508,6 @@ Excel 2019 COM verification are required before release.
 ## v0.3.37 — Combined mold/sample milestones
 
 A mold event may include an optional `sample_id`. Render its purple サンプル badge on the mold row, never as a second standalone row. Exact managed sample identity can be adopted on full refresh; ambiguous pre-existing rows are preserved and reported for operator review. Old APIs and normal sample/mold events remain compatible. Real Excel 2019 validation pending.
+
+## v0.3.38 — bounded diagnostic logs
+Agent, Settings (including per-user fallback) and updater keep recent diagnostics within approximately 2 MiB per log, trimming to the latest complete lines when the limit is reached. Successful updates remove their own temporary ZIP, extraction and backup directories; failed replacement backups remain for recovery. No workbook, settings, pending Ribbon, manual backup or unrelated file is deleted. No extra network calls. Existing unidentified temporary folders are not automatically removed.
