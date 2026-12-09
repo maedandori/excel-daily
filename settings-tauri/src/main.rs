@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{env, fs, io::Write, os::windows::process::CommandExt, path::{Path,PathBuf}, process::{Child,Command,Stdio}, sync::Mutex, time::{SystemTime,UNIX_EPOCH}};
+use std::{env, fs, os::windows::process::CommandExt, path::{Path,PathBuf}, process::{Child,Command,Stdio}, sync::Mutex, time::{SystemTime,UNIX_EPOCH}};
 use winreg::{enums::HKEY_CURRENT_USER,RegKey};
 #[path="../../src/hotkeys.rs"]
 mod hotkeys;
