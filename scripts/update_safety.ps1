@@ -77,3 +77,32 @@ function Get-ExcelDailyRibbonPlan {
  if($same){return @{replace=$false;reason='same_hash'}}
  return @{replace=$true;reason='changed_or_untracked'}
 }
+
+# Best effort: only the exact updater diagnostic log; never fail an update for logging.
+function Write-ExcelDailyBoundedUpdateLog {
+ param([string]$Root,[string]$Message)
+ $path=Join-Path $Root 'excel-daily-updater.log'
+ $lock=$null
+ try {
+  $lock=[IO.File]::Open(($path+'.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  if(Test-Path -LiteralPath $path){
+   $item=Get-Item -LiteralPath $path -Force
+   if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return}
+   if($item.Length -ge 2MB){
+    $f=[IO.File]::OpenRead($path)
+    try{
+     $null=$f.Seek(-1MB,[IO.SeekOrigin]::End)
+     $bytes=New-Object byte[] (1MB)
+     $n=0;while($n -lt $bytes.Length){$r=$f.Read($bytes,$n,$bytes.Length-$n);if(!$r){break};$n+=$r}
+    }finally{$f.Dispose()}
+    $start=0;while($start -lt $n -and $bytes[$start] -ne 10){$start++};if($start -lt $n){$start++}
+    $tmp=$path+'.trim'
+    $out=[IO.File]::Open($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{$out.Write($bytes,$start,$n-$start)}finally{$out.Dispose()}
+    try{[IO.File]::Replace($tmp,$path,$null)}finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
+   }
+  }
+  if($Message.Length -gt 16000){$Message=$Message.Substring(0,16000)}
+  Add-Content -LiteralPath $path -Value ((Get-Date).ToString('s')+' '+$Message) -Encoding UTF8
+ }catch{}finally{if($lock){$lock.Dispose()}}
+}
