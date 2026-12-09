@@ -3,8 +3,7 @@
 compile_error!("excel-daily requires Windows and Microsoft Excel.");
 
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
