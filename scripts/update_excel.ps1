@@ -132,6 +132,7 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
   $machineWidth=[Math]::Max(14.0,([string]$event.machine).Length*[double]$cell.Font.Size*0.8+5)
   $layout=GetScheduleBadgeLayout ([double]$cell.Width) ([double]$cell.Height) $machineWidth $tags.Count
   if($null -eq $layout){
+   if($event.kind -eq 'sample'){throw 'サンプルShapeの表示領域が不足しています。'}
    foreach($tag in $tags){
     try{$shape=$sheet.Shapes.Item("ExcelDaily_$($tag.key)Badge_${column}_${row}");if($shape.AlternativeText -eq $tag.marker){$shape.Delete()}}catch{}
    }
@@ -147,7 +148,7 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
    $name="ExcelDaily_$($tag.key)Badge_${column}_${row}"
    $shape=$null
    try{$shape=$sheet.Shapes.Item($name)}catch{}
-   if($null -ne $shape -and $shape.AlternativeText -ne $tag.marker){$top+=$layout.step;continue}
+   if($null -ne $shape -and $shape.AlternativeText -ne $tag.marker){if($tag.key -eq 'Sample'){throw 'サンプルShapeの名前が既存の図形と重複しています。'};$top+=$layout.step;continue}
    if($null -eq $shape){
     $shape=$sheet.Shapes.AddShape(5,[single]$left,[single]$top,[single]$width,[single]$height)
     $shape.Name=$name
@@ -597,7 +598,7 @@ function RemoveCancelledSampleRows($sheet,$cfg,$state,$book,[int]$start,[int]$st
   if($null -eq $badge -or $badge.AlternativeText -ne 'ExcelDaily managed sample badge' -or [string]$badge.Title -ne ($id+' | サンプル')){continue}
   if((MachineId (CellValue $sheet $machineCol $row)) -ne (MachineId ([string]$entry.machine))){continue}
   $when=[datetime]::Parse([string]$entry.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
-  if((ExcelTimeText $sheet $timeCol $row) -ne (RoundEventTimeUp $when.ToString('HH:mm'))){continue}
+  if((ExcelTimeText $sheet $timeCol $row) -ne (RoundEventTimeUp ($when.ToString('HH:mm')))){continue}
   if(TestScheduleRowMarked $sheet $machineCol $timeCol $row){continue}
   $machineCell=ExcelCell $sheet $machineCol $row
   $timeCell=ExcelCell $sheet $timeCol $row
@@ -1103,6 +1104,11 @@ foreach ($e in $tableEvents) {
      if($null -eq $badgeLayout -or $badgeLayout.width -lt $minWidth){
       $skipped++;Write-Output "予定Shapeの表示領域が不足しています: $machineCol$emptyRow";continue
      }
+    }
+    if($kind -eq 'sample'){
+     $existingBadge=$null
+     try{$existingBadge=$sheet.Shapes.Item("ExcelDaily_SampleBadge_${machineCol}_${emptyRow}")}catch{}
+     if($null -ne $existingBadge){$skipped++;Write-Output 'サンプルShapeの既存図形を保護しました。';continue}
     }
     PutTextValue $sheet $machineCol $emptyRow $machine
     PutValue $sheet $timeCol $emptyRow (EventTime $e)
