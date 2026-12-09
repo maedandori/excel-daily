@@ -488,3 +488,19 @@ refreshes. Old versions of the API without `stops[]` are supported.
 
 No new network request, storage migration, or worker schedule recalculation
 is required.
+
+## v0.3.36 — サンプル予定 / sample shapes
+
+The optional Worker samples[] feed contains canonical sample starts only,
+with one stable sample ID per consecutive run. The Excel agent places a
+purple サンプル shape beside the machine number in the mold-side table.
+The existing mold/color events, stops, and drying are unchanged; no 30/60
+minute repeat setup offset is applied to a sample. Existing ten-minute display
+rounding is retained. Full refresh inserts/reuses and moves sample rows;
+time-only updates already tracked rows without adding or deleting shapes.
+A future cancelled managed sample can be removed only from the matching dated
+API feed with machine/time coverage, matching shape title, unchanged cells,
+no completion mark, no formula, and no conflicting managed row. Older APIs,
+local files, missing coverage, past entries and manual work never authorize
+cancellation. No extra request or database migration. Windows CI and real
+Excel 2019 COM verification are required before release.
