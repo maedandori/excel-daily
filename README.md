@@ -504,3 +504,7 @@ no completion mark, no formula, and no conflicting managed row. Older APIs,
 local files, missing coverage, past entries and manual work never authorize
 cancellation. No extra request or database migration. Windows CI and real
 Excel 2019 COM verification are required before release.
+
+## v0.3.37 — Combined mold/sample milestones
+
+A mold event may include an optional `sample_id`. Render its purple サンプル badge on the mold row, never as a second standalone row. Exact managed sample identity can be adopted on full refresh; ambiguous pre-existing rows are preserved and reported for operator review. Old APIs and normal sample/mold events remain compatible. Real Excel 2019 validation pending.

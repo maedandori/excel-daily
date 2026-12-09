@@ -99,6 +99,13 @@ function GetScheduleBadgeLayout([double]$cellWidth,[double]$cellHeight,[double]$
  $totalHeight=$height*$count+($count-1)*$gap
  return [pscustomobject]@{width=$width;height=$height;left=$cellWidth-1.0-$width;top=($cellHeight-$totalHeight)/2.0;step=$height+$gap}
 }
+# The mold table already denotes 型替え; use the same purple sample badge
+# on that single mold row, retaining the independent sample identity.
+function GetSampleBadgeId($event){
+ if([string]$event.kind -eq 'sample'){return [string]$event.id}
+ if([string]$event.kind -eq 'mold' -and $event.sample_id){return [string]$event.sample_id}
+ return ''
+}
 function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
  if($TimeOnly){return}
  try {
@@ -108,8 +115,9 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
   if($event.kind -eq 'stop'){
    $tags+=@{key='Stop';label='停止';short='停';rgb=0x3333DA;marker='ExcelDaily managed stop badge';detail=([string]$event.id+' | '+[string]$event.reason)}
   }
-  if($event.kind -eq 'sample'){
-   $tags+=@{key='Sample';label='サンプル';short='サンプル';rgb=0xEA3393;marker='ExcelDaily managed sample badge';detail=([string]$event.id+' | サンプル')}
+  $sampleId=GetSampleBadgeId $event
+  if($sampleId){
+   $tags+=@{key='Sample';label='サンプル';short='サンプル';rgb=0xEA3393;marker='ExcelDaily managed sample badge';detail=($sampleId+' | サンプル')}
   }
   if($event.kind -eq 'mold' -and $event.color_changed -eq $true){
    $tags+=@{key='Color';label='色替え';short='色';rgb=0x0067F9;marker='ExcelDaily managed color badge';detail='色替え'}
@@ -132,7 +140,7 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
   $machineWidth=[Math]::Max(14.0,([string]$event.machine).Length*[double]$cell.Font.Size*0.8+5)
   $layout=GetScheduleBadgeLayout ([double]$cell.Width) ([double]$cell.Height) $machineWidth $tags.Count
   if($null -eq $layout){
-   if($event.kind -eq 'sample'){throw 'サンプルShapeの表示領域が不足しています。'}
+   if($sampleId){throw 'サンプルShapeの表示領域が不足しています。'}
    foreach($tag in $tags){
     try{$shape=$sheet.Shapes.Item("ExcelDaily_$($tag.key)Badge_${column}_${row}");if($shape.AlternativeText -eq $tag.marker){$shape.Delete()}}catch{}
    }
@@ -173,7 +181,7 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
    $top+=$layout.step
   }
  }catch{
-   if([string]$event.kind -in @('stop','sample')){throw "予定Shapeの作成に失敗しました。保存せずに確認してください: $column$row / $($_.Exception.Message)"}
+   if([string]$event.kind -in @('stop','sample') -or (GetSampleBadgeId $event)){throw "予定Shapeの作成に失敗しました。保存せずに確認してください: $column$row / $($_.Exception.Message)"}
    Write-Output "予定マーク更新失敗: $column$row / $($_.Exception.Message)"
   }
 }
@@ -441,6 +449,27 @@ function FindExistingSlot($sheet,$cfg,$event,$state,$book,[int]$start,[int]$step
      if($found.Count -eq 1){return [int]$found[0]}
      if($found.Count -gt 1){return -1}
      return 0
+    }
+    # Upgrade a previously independent sample row only by exact managed ID.
+    # If another existing mold row for this machine could be the moved setup,
+    # preserve both and report ambiguity instead of guessing which to delete.
+    if($kind -eq 'mold' -and $event.sample_id){
+     $sampleRows=@();$otherRows=@()
+     for($i=0;$i -lt $count;$i++){
+      $r=$start+$i*$step
+      if((MachineId (CellValue $sheet $machineCol $r)) -ne (MachineId $machine)){continue}
+      $badge=$null;$stopBadge=$null
+      try{$badge=$sheet.Shapes.Item("ExcelDaily_SampleBadge_${machineCol}_${r}")}catch{}
+      try{$stopBadge=$sheet.Shapes.Item("ExcelDaily_StopBadge_${machineCol}_${r}")}catch{}
+      if($null -ne $stopBadge -and $stopBadge.AlternativeText -eq 'ExcelDaily managed stop badge'){continue}
+      if($null -ne $badge -and $badge.AlternativeText -eq 'ExcelDaily managed sample badge'){
+       if([string]$badge.Title -eq ([string]$event.sample_id+' | サンプル')){$sampleRows+=$r}
+       continue
+      }
+      $otherRows+=$r
+     }
+     if($sampleRows.Count -gt 1 -or ($sampleRows.Count -eq 1 -and $otherRows.Count)){return -1}
+     if($sampleRows.Count -eq 1){return [int]$sampleRows[0]}
     }
     $incoming=@($ordered|Where-Object{
         [string]$_.kind -eq $kind -and (MachineId ([string]$_.machine)) -eq (MachineId $machine)
@@ -858,6 +887,7 @@ foreach ($e in $events) {
     }
     $null = EventTime $e
     $null = [datetime]::Parse([string]$e.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
+    if($e.sample_id -and ([string]$e.kind -ne 'mold' -or [string]$e.sample_id -notlike ([WildcardPattern]::Escape([string]$e.machine)+':sample:*'))){throw '型替え・サンプル予定のIDが正しくありません。'}
     $usable += $e
 }
 # Production stops are optional independent events, never mold/color changes.
@@ -874,6 +904,12 @@ foreach($stop in @($script:StopEntries)){
 # Validate optional sample events before touching Excel.
 $usableSamples=@()
 $sampleIds=@{}
+foreach($e in $usable){
+ if($e.sample_id){
+  if($sampleIds.ContainsKey([string]$e.sample_id)){throw 'サンプル予定のIDが重複しています。'}
+  $sampleIds[[string]$e.sample_id]=$true
+ }
+}
 foreach($sample in @($script:SampleEntries)){
  if([string]$sample.shift -ne $Shift){continue}
  if([string]$sample.kind -ne 'sample' -or !$sample.id -or ([string]$sample.machine -notmatch '^(5|6|7|8|10|11|12|13|14|15|16|17|18|19)$') -or !$sample.scheduled_at){
@@ -991,7 +1027,7 @@ $beforeAdded=$added;$beforeChanged=$changed;$beforeKept=$kept
 $matched=0;$skipped=0
 foreach ($e in $tableEvents) {
     $kind = [string]$e.kind
-    if($kind -in @('stop','sample') -and $sheet.ProtectDrawingObjects){
+    if(($kind -in @('stop','sample') -or (GetSampleBadgeId $e)) -and $sheet.ProtectDrawingObjects){
        $kept++;Write-Output '予定Shapeを描画できない保護シートです。予定を変更しません。';continue
     }
     $machine = [string]$e.machine
@@ -1072,6 +1108,10 @@ foreach ($e in $tableEvents) {
             }
             if(-not $TimeOnly -and $kind -eq 'color'){RepairColorIfBroken $sheet $cfg $e $adopt}
         }
+        if($kind -eq 'mold' -and $e.sample_id){
+         $oldSampleKey="$($book.FullName)|$($sheet.Name)|sample|$($e.sample_id)"
+         if($state.ContainsKey($oldSampleKey) -and [int]$state[$oldSampleKey].row -eq $adopt){$state.Remove($oldSampleKey)}
+        }
         SetScheduleRowIdentity $state $key $prefix $adopt ([string]$e.scheduled_at)
         if($kind -eq 'sample'){$state[$key].machine=$machine;$state[$key].work_date=$apiDate}
         $kept++
@@ -1105,7 +1145,7 @@ foreach ($e in $tableEvents) {
       $skipped++;Write-Output "予定Shapeの表示領域が不足しています: $machineCol$emptyRow";continue
      }
     }
-    if($kind -eq 'sample'){
+    if(GetSampleBadgeId $e){
      $existingBadge=$null
      try{$existingBadge=$sheet.Shapes.Item("ExcelDaily_SampleBadge_${machineCol}_${emptyRow}")}catch{}
      if($null -ne $existingBadge){$skipped++;Write-Output 'サンプルShapeの既存図形を保護しました。';continue}

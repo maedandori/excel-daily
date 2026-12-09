@@ -77,3 +77,19 @@ foreach($must in @('ExcelDaily managed sample badge','api_sample_count=','added_
  if(-not $source.Contains($must)){throw "Missing sample contract: $must"}
 }
 Write-Output 'EXCEL_SAMPLE_SHAPE_CONTRACT_OK'
+
+# Combined events are ordinary mold rows with an independently identified badge.
+$fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'GetSampleBadgeId'},$true)
+if(!$fn){throw 'Missing combined sample badge resolver'}
+Invoke-Expression $fn.Extent.Text
+$combined=[pscustomobject]@{id='18:mold:000:2';kind='mold';machine='18';time='20:50';sample_id=$trial.id}
+if((GetSampleBadgeId $combined) -ne $trial.id){throw 'Combined mold must keep stable sample badge identity'}
+if((GetSampleBadgeId $trial) -ne $trial.id){throw 'Standalone sample identity changed'}
+if((GetSampleBadgeId $trialMold) -ne ''){throw 'Normal mold must not render sample badge'}
+if((FindExistingSlot $sheet $cfg $combined @{} $book 7 2 12 @($combined) $trialNow $trialAt $false) -ne 13){throw 'Combined mold must reuse exact standalone sample row'}
+$sheet.Cells['AN15']='18';$sheet.Cells['AO15']='22:50'
+if((FindExistingSlot $sheet $cfg $combined @{} $book 7 2 12 @($combined) $trialNow $trialAt $false) -ne -1){throw 'Ambiguous pre-existing mold/sample rows must remain protected'}
+foreach($must in @('GetSampleBadgeId $event','GetSampleBadgeId $e','$sampleIds[[string]$e.sample_id]=$true','$oldSampleKey')){
+ if(-not $source.Contains($must)){throw "Missing combined sample contract: $must"}
+}
+Write-Output 'EXCEL_COMBINED_MOLD_SAMPLE_CONTRACT_OK'
