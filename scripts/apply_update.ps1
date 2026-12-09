@@ -9,7 +9,7 @@ $ErrorActionPreference='Stop'
 $dir=Split-Path -Parent $Executable
 $log=Join-Path $dir 'excel-daily-updater.log'
 . (Join-Path $PSScriptRoot 'update_safety.ps1')
-function Log([string]$msg){Add-Content -LiteralPath $log -Value ((Get-Date).ToString('s')+' '+$msg) -Encoding UTF8}
+function Log([string]$msg){Write-ExcelDailyBoundedUpdateLog -Root $dir -Message $msg}
 function UpdateStatus([string]$state,[string]$message){
  try{
   $json=@{state=$state;message=$message;updated_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}|ConvertTo-Json -Compress
@@ -28,6 +28,7 @@ function RestartAgent {
 }
 $stage=Join-Path ([IO.Path]::GetTempPath()) ('excel-daily-extract-'+[guid]::NewGuid().ToString('N'))
 $backup=Join-Path ([IO.Path]::GetTempPath()) ('excel-daily-backup-'+[guid]::NewGuid().ToString('N'))
+$updateSucceeded=$false
 $stopped=$false
 $copyStarted=$false
 $copied=@()
@@ -147,6 +148,7 @@ try {
  $message='更新が完了しました。バージョン '+$TargetVersion+'。Excel Dailyを再起動しました。'
  if($ribbonPending){$message+='リボンはExcel終了後に更新します。'}else{$message+='リボンの更新は不要です。'}
  UpdateStatus 'success' $message
+ $updateSucceeded=$true
 }catch{
  Log ('UPDATE_FAILED '+$_.Exception.Message)
  if($copyStarted){
@@ -169,7 +171,7 @@ try {
  exit 1
 }finally{
  Remove-Item -LiteralPath $stage -Force -Recurse -ErrorAction SilentlyContinue
- Remove-Item -LiteralPath $backup -Force -Recurse -ErrorAction SilentlyContinue
+ if($updateSucceeded -or -not $copyStarted){Remove-Item -LiteralPath $backup -Force -Recurse -ErrorAction SilentlyContinue}
  if($Archive -and (Test-Path -LiteralPath $Archive)){
   $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
   $parent=[IO.Path]::GetFullPath((Split-Path -Parent $Archive))
