@@ -19,6 +19,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, Unregister
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 mod hotkeys;
 mod status;
+mod log_housekeeping;
 use hotkeys::{HotkeyOptions,validate_hotkeys};
 
 const DAY_ID: i32 = 0x5101;
@@ -63,9 +64,7 @@ fn executable_dir() -> PathBuf {
 }
 fn log(dir: &Path, message: &str) {
     let path = dir.join("excel-daily.log");
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{:?}: {}", std::time::SystemTime::now(), message);
-    }
+    let _=log_housekeeping::append(&path,&format!("{:?}: {}",std::time::SystemTime::now(),message));
 }
 fn set_autostart(enabled: bool, exe: &Path) -> anyhow::Result<()> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
