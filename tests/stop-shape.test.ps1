@@ -5,7 +5,7 @@ $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[r
 if($errors.Count){throw ($errors|Out-String)}
 foreach($must in @(
  'key=''Stop'';label=''停止''','ExcelDaily managed stop badge',
- 'if($kind -eq ''stop'')','api_stop_count=','$script:StopEntries=@()',
+ 'if($kind -eq ''stop'' -or $kind -eq ''sample'')','api_stop_count=','$script:StopEntries=@()',
  'SetScheduleBadges $sheet $machineCol $emptyRow $e $cfg'
 )){
  if(-not $source.Contains($must)){throw "Missing Stop shape contract: $must"}
@@ -50,3 +50,30 @@ if((FindExistingSlot $sheet $cfg $stop $state $book 7 2 12 @($stop) $now $planne
 $layout=GetScheduleBadgeLayout 66 24 20 1
 if($null -eq $layout -or $layout.width -lt 14){throw 'Full 停止 badge must fit a normal Excel machine cell'}
 Write-Output 'EXCEL_STOP_SHAPE_CONTRACT_OK'
+
+# Sample shapes use the same slot geometry, but never adopt mold/stop rows.
+$trial=[pscustomobject]@{id='18:sample:000:2';kind='sample';machine='18';time='20:50'}
+$sheet.Cells['AN13']='18';$sheet.Cells['AO13']='20:50'
+$trialAt=[datetime]'2026-12-10T20:42:00'
+$trialNow=[datetime]'2026-12-10T19:00:00'
+if((FindExistingSlot $sheet $cfg $trial @{} $book 7 2 12 @($trial) $trialNow $trialAt $false) -ne -1){throw 'Manual mold cannot be adopted as sample'}
+$script:StoredShapes['ExcelDaily_SampleBadge_AN_13']=[pscustomobject]@{
+ AlternativeText='ExcelDaily managed sample badge';Title=$trial.id+' | サンプル'}
+if((FindExistingSlot $sheet $cfg $trial @{} $book 7 2 12 @($trial) $trialNow $trialAt $false) -ne 13){throw 'Sample stable identity was not recovered'}
+$trialMold=[pscustomobject]@{id='normal';kind='mold';machine='18';time='20:50'}
+if((FindExistingSlot $sheet $cfg $trialMold @{} $book 7 2 12 @($trialMold) $trialNow $trialAt $false) -ne 0){throw 'Sample must not be adopted as mold'}
+$fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'TestSampleCancellation'},$true)
+if(!$fn){throw 'Missing safe cancellation predicate'}
+Invoke-Expression $fn.Extent.Text
+$entry=@{machine='18';work_date='2026-12-10';scheduled_at='2026-12-10T20:42:00'}
+$scope=@([pscustomobject]@{machine='18';from='2026-12-10 01:00:00';to='2026-12-15 14:47:00'})
+if(-not (TestSampleCancellation $entry '2026-12-10' $trial.id @{} $scope $trialNow)){throw 'Covered future cancelled sample should be removable'}
+if(TestSampleCancellation $entry '2026-12-09' $trial.id @{} $scope $trialNow){throw 'Wrong work date may not delete sample'}
+if(TestSampleCancellation $entry '2026-12-10' $trial.id @{} @() $trialNow){throw 'Missing coverage may not delete sample'}
+if(TestSampleCancellation $entry '2026-12-10' $trial.id @{} $scope ([datetime]'2026-12-10T22:00:00')){throw 'Past sample may not be deleted'}
+$liveIds=@{};$liveIds[$trial.id]=$true
+if(TestSampleCancellation $entry '2026-12-10' $trial.id $liveIds $scope $trialNow){throw 'Live sample may not be deleted'}
+foreach($must in @('ExcelDaily managed sample badge','api_sample_count=','added_sample=','$samplePrefix','RemoveCancelledSampleRows','key=''Sample'';label=''サンプル''')){
+ if(-not $source.Contains($must)){throw "Missing sample contract: $must"}
+}
+Write-Output 'EXCEL_SAMPLE_SHAPE_CONTRACT_OK'
