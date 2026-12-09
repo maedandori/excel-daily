@@ -563,6 +563,64 @@ function TestScheduleRowMarked($sheet,[string]$machineCol,[string]$timeCol,[int]
  $info=GetScheduleRowMarkInfo $sheet $machineCol $timeCol $row
  return ($info.marked -or $info.unsafe)
 }
+# Cancellation is authorized only by a successful dated API snapshot whose raw
+# schedule coverage contains the old event. Never clear past, completed, manual
+# or ambiguous rows, or infer cancellation from a legacy/local JSON feed.
+function TestSampleCancellation($entry,[string]$workDate,[string]$id,$liveIds,[object[]]$coverage,[datetime]$now){
+ if(!$entry -or [string]$entry.work_date -ne $workDate -or !$entry.machine -or $liveIds.ContainsKey($id)){return $false}
+ try{
+  $when=[datetime]::Parse([string]$entry.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
+  if($when -le $now){return $false}
+  foreach($scope in $coverage){
+   if([string]$scope.machine -ne [string]$entry.machine){continue}
+   $from=[datetime]::Parse([string]$scope.from,[Globalization.CultureInfo]::InvariantCulture)
+   $to=[datetime]::Parse([string]$scope.to,[Globalization.CultureInfo]::InvariantCulture)
+   if($from -le $when -and $when -le $to){return $true}
+  }
+ }catch{return $false}
+ return $false
+}
+function RemoveCancelledSampleRows($sheet,$cfg,$state,$book,[int]$start,[int]$step,[int]$count,[string]$workDate,$liveIds,[object[]]$coverage,[datetime]$now){
+ if($TimeOnly -or !$coverage.Count -or $sheet.ProtectContents -or $sheet.ProtectDrawingObjects){return}
+ $machineCol=[string]$cfg.columns.mold_machine
+ $timeCol=[string]$cfg.columns.mold_time
+ $prefix="$($book.FullName)|$($sheet.Name)|sample|"
+ foreach($key in @($state.Keys)){
+  if(-not ([string]$key).StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){continue}
+  $id=([string]$key).Substring($prefix.Length)
+  $entry=$state[$key]
+  if(-not (TestSampleCancellation $entry $workDate $id $liveIds $coverage $now)){continue}
+  $row=[int]$entry.row
+  if($row -lt $start -or $row -ge ($start+$count*$step) -or (($row-$start)%$step) -ne 0){continue}
+  $badge=$null
+  try{$badge=$sheet.Shapes.Item("ExcelDaily_SampleBadge_${machineCol}_${row}")}catch{}
+  if($null -eq $badge -or $badge.AlternativeText -ne 'ExcelDaily managed sample badge' -or [string]$badge.Title -ne ($id+' | サンプル')){continue}
+  if((MachineId (CellValue $sheet $machineCol $row)) -ne (MachineId ([string]$entry.machine))){continue}
+  $when=[datetime]::Parse([string]$entry.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
+  if((ExcelTimeText $sheet $timeCol $row) -ne (RoundEventTimeUp $when.ToString('HH:mm'))){continue}
+  if(TestScheduleRowMarked $sheet $machineCol $timeCol $row){continue}
+  $machineCell=ExcelCell $sheet $machineCol $row
+  $timeCell=ExcelCell $sheet $timeCol $row
+  if($machineCell.HasFormula -or $timeCell.HasFormula -or ($machineCell.Row -eq $timeCell.Row -and $machineCell.Column -eq $timeCell.Column)){continue}
+  # Do not clear a shared row if another mold-side identity or managed badge claims it.
+  $conflict=$false
+  foreach($otherKey in @($state.Keys)){
+   if($otherKey -eq $key){continue}
+   $otherPrefix="$($book.FullName)|$($sheet.Name)|"
+   if(([string]$otherKey).StartsWith($otherPrefix,[StringComparison]::OrdinalIgnoreCase) -and
+      ([string]$otherKey).Substring($otherPrefix.Length) -match '^(mold|stop|sample)\|' -and [int]$state[$otherKey].row -eq $row){$conflict=$true;break}
+  }
+  foreach($tag in @('Stop','Color','Stamp','Drying')){
+   try{if($null -ne $sheet.Shapes.Item("ExcelDaily_${tag}Badge_${machineCol}_${row}")){$conflict=$true}}catch{}
+  }
+  if($conflict){continue}
+  SetScheduleRawValue $machineCell $null
+  SetScheduleRawValue $timeCell $null
+  $badge.Delete()
+  $state.Remove($key)
+  Write-Output "サンプル予定取消: $($entry.machine)号機"
+ }
+}
 function GetVisiblePendingSchedule($sheet,$cfg,$state,$book,[int]$start,[int]$step,[int]$count,[datetime]$date,[string]$shift,[datetime]$now,[object[]]$events){
  foreach($kind in @('mold','color')){
   $machineCol=if($kind -eq 'mold'){[string]$cfg.columns.mold_machine}else{[string]$cfg.columns.color_machine}
@@ -924,6 +982,7 @@ if($fastWrites){
 }
 try {
 $tableStats=@{}
+RemoveCancelledSampleRows $sheet $cfg $state $book $start $step $count $apiDate $sampleIds @($script:SampleScope) $now
 # Each change table consumes only its own events. Drying never enters this loop.
 foreach($tableKind in @('mold','color')){
 $tableEvents=@($ordered|Where-Object{[string]$_.kind -eq $tableKind -or ($tableKind -eq 'mold' -and [string]$_.kind -in @('stop','sample'))})
@@ -983,6 +1042,8 @@ foreach ($e in $tableEvents) {
             if($kind -eq 'sample'){$state[$key].machine=$machine;$state[$key].work_date=$apiDate}
             continue
         }
+        # Preserve a sample whose tracked row was manually changed; do not duplicate it.
+        if($kind -eq 'sample' -and $sampleOwned){$kept++;continue}
         # Recover the actual row instead of overwriting an operator's edit.
         $state.Remove($key)
     }
