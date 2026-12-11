@@ -27,15 +27,16 @@ concurrency:
 jobs:
   pr_verify:
     if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64]
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/build-and-test
       - name: Validate unsigned release package (local only)
-        shell: pwsh
+        shell: powershell
         run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist,release-out,excel-daily-windows.zip,excel-daily.exe.sha256,excel-daily-settings.exe.sha256,excel-daily-windows.zip.sha256
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/excel-daily.exe dist/
           Copy-Item settings-tauri/target/x86_64-pc-windows-msvc/release/excel-daily-settings.exe dist/
@@ -62,7 +63,7 @@ jobs:
 
   windows:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64]
     permissions:
       contents: write
     steps:
@@ -72,8 +73,9 @@ jobs:
         env:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        shell: pwsh
+        shell: powershell
         run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist,release-out,excel-daily-windows.zip,excel-daily.exe.sha256,excel-daily-settings.exe.sha256,excel-daily-windows.zip.sha256
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/excel-daily.exe dist/
           Copy-Item settings-tauri/target/x86_64-pc-windows-msvc/release/excel-daily-settings.exe dist/
@@ -115,7 +117,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
+        shell: powershell
         run: |
           $version=(Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Cargo version' }
