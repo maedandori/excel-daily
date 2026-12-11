@@ -384,7 +384,8 @@ function EventTime($event) {
 # Recover rows if a workbook was already filled manually or the Agent state
 # was not available. Never overwrite ambiguous or previously tracked rows.
 function ExcelTimeText($sheet,[string]$column,[int]$row) {
-    $value=(ExcelCell $sheet $column $row).Value2
+    $cell=ExcelCell $sheet $column $row
+    $value=$cell.Value2
     if ($null -eq $value) { return '' }
     if ($value -is [double] -or $value -is [decimal]) {
         $number=[double]$value
@@ -393,10 +394,18 @@ function ExcelTimeText($sheet,[string]$column,[int]$row) {
             return ('{0:00}:{1:00}' -f ([int][Math]::Floor($minutes/60)%24),($minutes%60))
         }
     }
+    # Carried-over cells may retain a date+time serial while displaying HH:mm.
+    # Do not interpret ordinary numbers as midnight; require a visible clock.
     $raw=[string]$value
-    if ($raw -match '^\s*(\d{1,2}):(\d{2})') {
+    if ($raw -match '^\s*([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\s*$') {
         return ('{0:00}:{1:00}' -f [int]$matches[1],[int]$matches[2])
     }
+    try {
+        $display=[string]$cell.Text
+        if ($display -match '^\s*([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\s*$') {
+            return ('{0:00}:{1:00}' -f [int]$matches[1],[int]$matches[2])
+        }
+    } catch {}
     return ''
 }
 function MachineId([string]$value) {
@@ -572,11 +581,12 @@ function GetScheduleRowMarkInfo($sheet,[string]$machineCol,[string]$timeCol,[int
  $tolerance=[double]$cell.Height*0.35
  foreach($shape in $sheet.Shapes){
   try{
-   if([string]$shape.AlternativeText -like 'ExcelDaily managed * badge'){continue}
    $left=[double]$shape.Left;$top=[double]$shape.Top
    $w=[double]$shape.Width;$h=[double]$shape.Height
    if($w -lt [double]$cell.Width*0.5 -or $left -gt $cx -or ($left+$w) -lt $cx -or
       $top -gt ($cy+$tolerance) -or ($top+$h) -lt ($cy-$tolerance)){continue}
+   # Read badge metadata only for shapes intersecting this row.
+   if([string]$shape.AlternativeText -like 'ExcelDaily managed * badge'){continue}
    $marked=$true
    $right=[double]$timeCell.Left+[double]$timeCell.Width
    if([int]$shape.Type -notin @(5,9,22,23) -or $top -lt $rowTop -or
@@ -660,12 +670,18 @@ function GetVisiblePendingSchedule($sheet,$cfg,$state,$book,[int]$start,[int]$st
    $row=$start+$i*$step
    $machine=MachineId (CellValue $sheet $machineCol $row)
    if(!$machine){continue}
-   $when=VisibleScheduleDate (ExcelTimeText $sheet $timeCol $row) $date $shift
-   if($null -eq $when){continue}
+   $time=ExcelTimeText $sheet $timeCol $row
+   $when=VisibleScheduleDate $time $date $shift
+   if($null -eq $when){
+    $script:SortSkippedCount++
+    Write-Warning "schedule_sort_skip kind=$kind machine=$machine row=$row reason=unreadable_time"
+    continue
+   }
    # Completion protects the time value, not its position in the schedule.
    $mark=GetScheduleRowMarkInfo $sheet $machineCol $timeCol $row
    if($mark.unsafe){
-    Write-Verbose "予定行のマークを安全に移動できません: $kind / $row"
+    $script:SortSkippedCount++
+    Write-Warning "schedule_sort_skip kind=$kind machine=$machine row=$row reason=unsafe_mark"
     continue
    }
    [pscustomobject]@{kind=$kind;row=$row;key='';when=$when;scheduled_at=$when.ToString('s');prefix=$prefix}
@@ -705,13 +721,14 @@ function MovePendingScheduleOrder($sheet,$cfg,$state,[object[]]$pending){
    $colorColumns=@([string]$cfg.columns.color_before,[string]$cfg.columns.color_after)
    $columns+=@($colorColumns)
   }
-  if(@($columns|Where-Object{!$_}).Count -or @($columns|Select-Object -Unique).Count -ne $columns.Count){continue}
+  if(@($columns|Where-Object{!$_}).Count -or @($columns|Select-Object -Unique).Count -ne $columns.Count){$script:SortSkippedCount+=$moving.Count;Write-Warning "schedule_sort_skip kind=$kind reason=invalid_columns";continue}
   $markers=@{Color='ExcelDaily managed color badge';Stamp='ExcelDaily managed stamp badge';Drying='ExcelDaily managed drying badge';Stop='ExcelDaily managed stop badge';Sample='ExcelDaily managed sample badge'}
   $snap=@{}
   $shapes=@()
   $completionMarks=@()
   $addresses=@{}
   $blocked=$false
+  $blockedReason='unknown'
   # Stage every source before overwriting a single cell. Preserve number formats,
   # borders and merged-cell layout. Only transfer values and event-specific colors.
   foreach($move in $moving){
@@ -721,26 +738,26 @@ function MovePendingScheduleOrder($sheet,$cfg,$state,[object[]]$pending){
     $cell=ExcelCell $sheet $col $row
     $address="$($cell.Row):$($cell.Column)"
     if($addresses.ContainsKey($address) -or $cell.HasFormula -or ($sheet.ProtectContents -and $cell.Locked)){
-     $blocked=$true;break
+     $blocked=$true;$blockedReason="protected_formula_or_overlapping_cell:$col$row";break
     }
     $addresses[$address]=$true
     $rawVal=$cell.Value2
-    if($null -ne $rawVal -and -not ($rawVal -is [double] -or $rawVal -is [string] -or $rawVal -is [bool])){$blocked=$true;break}
+    if($null -ne $rawVal -and -not ($rawVal -is [double] -or $rawVal -is [string] -or $rawVal -is [bool])){$blocked=$true;$blockedReason="unsupported_value:$col$row";break}
     $entry=@{value=$rawVal}
     $range=$cell
     if($cell.MergeCells){$range=$cell.MergeArea}
-    if($null -eq $range.Font.Strikethrough -or $range.Font.Strikethrough -is [DBNull]){$blocked=$true;break}
+    if($null -eq $range.Font.Strikethrough -or $range.Font.Strikethrough -is [DBNull]){$blocked=$true;$blockedReason="mixed_strikethrough:$col$row";break}
     $entry.strike=[bool]$range.Font.Strikethrough
     if($col -eq $machineCol){
      $align=$range.HorizontalAlignment
-     if($null -eq $align -or $align -is [DBNull]){$blocked=$true;break}
+     if($null -eq $align -or $align -is [DBNull]){$blocked=$true;$blockedReason="mixed_alignment:$col$row";break}
      $entry.alignment=$align
     }
     if($colorColumns -contains $col){
      $pat=$range.Interior.Pattern
      $bg=$range.Interior.Color
      $fg=$range.Font.Color
-     if($null -eq $pat -or $pat -is [DBNull] -or $null -eq $bg -or $bg -is [DBNull] -or $null -eq $fg -or $fg -is [DBNull]){$blocked=$true;break}
+     if($null -eq $pat -or $pat -is [DBNull] -or $null -eq $bg -or $bg -is [DBNull] -or $null -eq $fg -or $fg -is [DBNull]){$blocked=$true;$blockedReason="mixed_color:$col$row";break}
      $entry.pattern=$pat
      $entry.background=$bg
      $entry.foreground=$fg
@@ -752,11 +769,11 @@ function MovePendingScheduleOrder($sheet,$cfg,$state,[object[]]$pending){
    $machineCell=ExcelCell $sheet $machineCol $row
    if($machineCell.MergeCells){$machineCell=$machineCell.MergeArea}
    $markInfo=GetScheduleRowMarkInfo $sheet $machineCol $timeCol $row
-   if($markInfo.unsafe -or ($markInfo.shapes.Count -and $sheet.ProtectDrawingObjects)){$blocked=$true;break}
+   if($markInfo.unsafe -or ($markInfo.shapes.Count -and $sheet.ProtectDrawingObjects)){$blocked=$true;$blockedReason="unsafe_or_protected_mark:$row";break}
    $target=ExcelCell $sheet $machineCol ([int]$move.destination)
    if($target.MergeCells){$target=$target.MergeArea}
    foreach($mark in $markInfo.shapes){
-    if($mark.dy+$mark.height -gt [double]$target.Height){$blocked=$true;break}
+    if($mark.dy+$mark.height -gt [double]$target.Height){$blocked=$true;$blockedReason="mark_does_not_fit:$row";break}
     $completionMarks+=@{shape=$mark.shape;top=$mark.top;targetTop=([double]$target.Top+$mark.dy)}
    }
    if($blocked){break}
@@ -765,7 +782,7 @@ function MovePendingScheduleOrder($sheet,$cfg,$state,[object[]]$pending){
     $shape=$null
     try{$shape=$sheet.Shapes.Item($name)}catch{}
     if($null -eq $shape){continue}
-    if($shape.AlternativeText -ne $markers[$tag] -or $sheet.ProtectDrawingObjects){$blocked=$true;break}
+    if($shape.AlternativeText -ne $markers[$tag] -or $sheet.ProtectDrawingObjects){$blocked=$true;$blockedReason="unmanaged_or_protected_badge:$name";break}
     $shapes+=@{shape=$shape;name=$name;tag=$tag;row=$row;destination=[int]$move.destination;
       left=[double]$shape.Left;top=[double]$shape.Top;
       dx=([double]$shape.Left-[double]$machineCell.Left);dy=([double]$shape.Top-[double]$machineCell.Top);
@@ -773,7 +790,7 @@ function MovePendingScheduleOrder($sheet,$cfg,$state,[object[]]$pending){
    }
    if($blocked){break}
   }
-  if($blocked){Write-Output "並べ替え対象に保護セル・数式・未管理マークがあります: $kind";continue}
+  if($blocked){$script:SortSkippedCount+=$moving.Count;Write-Warning "schedule_sort_skip kind=$kind reason=$blockedReason";continue}
   # Destination slots are a permutation of source slots; temporary names
   # avoid name collisions when two adjacent machines exchange places.
   $writeStep='shape names'
@@ -970,6 +987,7 @@ $stopAdded=0
 $sampleAdded=0
 $script:DryingBadgeCount=0
 $script:ReorderedCount=0
+$script:SortSkippedCount=0
 if (-not ('ExcelDailyComMessageFilter' -as [type])) {
  Add-Type -TypeDefinition @'
 using System;
@@ -1220,7 +1238,7 @@ if (!$dryingFailure -and $cfg.update_policy.save_automatically -eq $true) {
 }
 if(!$dryingFailure){Remove-Item -LiteralPath $recoveryLock -ErrorAction Stop}
 $elapsed=[int]([DateTime]::UtcNow-$started).TotalMilliseconds
-Write-Output "date_offset=$DateOffset; shift=$Shift; Workbook=$($book.Name); sheet=$($sheet.Name); added=$added; updated_times=$changed; colored_cells=$colored; preserved=$kept; drying_badges=$script:DryingBadgeCount; reordered=$script:ReorderedCount; elapsed_ms=$elapsed; excel_saved=$(!$dryingFailure -and $cfg.update_policy.save_automatically -eq $true); added_mold=$($tableStats.mold.added-$stopAdded-$sampleAdded); added_stop=$stopAdded; added_sample=$sampleAdded; added_color=$($tableStats.color.added); added_drying=$($dryingStats.added); updated_mold=$($tableStats.mold.updated); updated_color=$($tableStats.color.updated); updated_drying=$($dryingStats.updated); matched_mold=$($tableStats.mold.matched); matched_color=$($tableStats.color.matched); skipped_mold=$($tableStats.mold.skipped); skipped_color=$($tableStats.color.skipped); preserved_drying=$($dryingStats.preserved); drying_status=$($dryingStats.status)"
+Write-Output "date_offset=$DateOffset; shift=$Shift; Workbook=$($book.Name); sheet=$($sheet.Name); added=$added; updated_times=$changed; colored_cells=$colored; preserved=$kept; drying_badges=$script:DryingBadgeCount; reordered=$script:ReorderedCount; sort_skipped=$script:SortSkippedCount; elapsed_ms=$elapsed; excel_saved=$(!$dryingFailure -and $cfg.update_policy.save_automatically -eq $true); added_mold=$($tableStats.mold.added-$stopAdded-$sampleAdded); added_stop=$stopAdded; added_sample=$sampleAdded; added_color=$($tableStats.color.added); added_drying=$($dryingStats.added); updated_mold=$($tableStats.mold.updated); updated_color=$($tableStats.color.updated); updated_drying=$($dryingStats.updated); matched_mold=$($tableStats.mold.matched); matched_color=$($tableStats.color.matched); skipped_mold=$($tableStats.mold.skipped); skipped_color=$($tableStats.color.skipped); preserved_drying=$($dryingStats.preserved); drying_status=$($dryingStats.status)"
 if($dryingFailure){throw '型替え・色替えは更新済みですが、乾燥表の更新に失敗しました。Excelを保存せずに確認してください。'}
 } finally {
  [ExcelDailyComMessageFilter]::Revoke()
