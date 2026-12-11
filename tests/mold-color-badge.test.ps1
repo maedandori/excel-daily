@@ -199,3 +199,46 @@ if($env:EXCEL_DAILY_TEST_COM -eq '1'){
   if($null -ne $app){$app.Quit()}
  }
 }
+
+
+# Regression: the prior-shift machine 5 appears last after being appended.
+# Excel can store its time as a full OLE date serial while displaying 19:00.
+$fn=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'ExcelTimeText'},$true)
+if(!$fn){throw 'Missing Excel time reader'}
+Invoke-Expression $fn.Extent.Text
+function ExcelCell($sheet,$column,$row){return $sheet["$column$row"]}
+function GetScheduleRowMarkInfo($sheet,$machineCol,$timeCol,$row){return [pscustomobject]@{marked=$false;unsafe=$false;shapes=@()}}
+function ClockCell($value,[string]$display){return [pscustomobject]@{Value2=$value;Text=$display}}
+$nightDate=[datetime]'2026-12-11'
+$sheet=@{
+ Name='night';AN7='10';AN9='15';AN11='5';AN13='13';AN15='16';
+ AO7=(ClockCell ([double](21.0/24+10.0/1440)) '21:10');
+ AO9=(ClockCell '22:10' '22:10');
+ AO11=(ClockCell (($nightDate.AddHours(19)).ToOADate()) '19:00');
+ AO13=(ClockCell ([double](23.0/24+50.0/1440)) '23:50');
+ AO15=(ClockCell (($nightDate.AddDays(1).AddHours(1).AddMinutes(10)).ToOADate()) '1:10');
+ AR7='13';AR9='5';AS7=(ClockCell '20:40' '20:40');AS9=(ClockCell ([double](1.0/24+10.0/1440)) '1:10')
+}
+$script:SortSkippedCount=0
+$visible=@(GetVisiblePendingSchedule $sheet $cfg @{} $book 7 2 12 $nightDate 'night' $nightDate.AddHours(19) @())
+$plan=@(PlanPendingScheduleOrder $visible)
+$moldOrder=($plan|Where-Object{$_.item.kind -eq 'mold'}|ForEach-Object{$sheet["AN$($_.item.row)"]}) -join ','
+if($moldOrder -ne '5,10,15,13,16'){throw "Shift handover sort regression: $moldOrder"}
+$colorOrder=($plan|Where-Object{$_.item.kind -eq 'color'}|ForEach-Object{$sheet["AR$($_.item.row)"]}) -join ','
+if($colorOrder -ne '13,5'){throw "Night color order regression: $colorOrder"}
+if($script:SortSkippedCount -ne 0){throw 'Recognized clocks must not be skipped'}
+$sheet.AO11=ClockCell 19 '19'
+if((ExcelTimeText $sheet 'AO' 11) -ne ''){throw 'Ordinary number must not be read as a clock'}
+$sheet.AO11=ClockCell (($nightDate.AddHours(7).AddMinutes(30)).ToOADate()) '7:30'
+$sheet.AO7=ClockCell '09:20' '09:20'
+$sheet.AO9=ClockCell ([double](10.0/24)) '10:00'
+$sheet.Remove('AN13');$sheet.Remove('AN15')
+$visible=@(GetVisiblePendingSchedule $sheet $cfg @{} $book 7 2 12 $nightDate 'day' $nightDate.AddHours(8) @())
+$plan=@(PlanPendingScheduleOrder $visible)
+$dayOrder=($plan|Where-Object{$_.item.kind -eq 'mold'}|ForEach-Object{$sheet["AN$($_.item.row)"]}) -join ','
+if($dayOrder -ne '5,10,15'){throw "Day handover order regression: $dayOrder"}
+$sheet.AO11=ClockCell 19 '19'
+$script:SortSkippedCount=0
+$visible=@(GetVisiblePendingSchedule $sheet $cfg @{} $book 7 2 12 $nightDate 'day' $nightDate.AddHours(8) @())
+if($script:SortSkippedCount -ne 1){throw 'Unreadable time must be counted rather than silently omitted'}
+Write-Output 'SHIFT_HANDOVER_ORDER_TESTS_OK'
