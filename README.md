@@ -513,3 +513,7 @@ A mold event may include an optional `sample_id`. Render its purple サンプル
 Agent, Settings (including per-user fallback) and updater keep recent diagnostics within approximately 2 MiB per log, trimming to the latest complete lines when the limit is reached. Successful updates remove their own temporary ZIP, extraction and backup directories; failed replacement backups remain for recovery. No workbook, settings, pending Ribbon, manual backup or unrelated file is deleted. No extra network calls. Existing unidentified temporary folders are not automatically removed.
 
 - CI #132 correction: PowerShell syntax and Rust check passed; the updater log retention regression failed because the oversized log was not reduced. Use a single locked read/write stream instead of File.Replace with a null backup argument, retain the complete UTF-8 tail and check the projected size before append. Retain the original regression and add a threshold-crossing case. No change to Excel calculations or Ribbon.
+
+## ed0.3.38 — Shift handover order
+
+Excel time cells containing a full date/time serial but displaying a clock are now recognized when reordering both schedule tables. The existing night-shift date mapping and managed badge/state relocation remain in place. Unsafe rows are preserved, with `schedule_sort_skip` reasons in the agent log and a hold count in the Excel status bar. No additional backend requests. Validate the actual workbook in Excel 2019 after installation.
