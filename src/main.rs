@@ -133,7 +133,11 @@ fn call_excel(dir: PathBuf, action: &'static str, busy: Arc<AtomicBool>, workboo
                     let label = if *shift == "auto" {
                         sheet_target.as_deref().unwrap_or("選択中のシート")
                     } else if *shift == "day" { "昼勤" } else { "夜勤" };
-                    results.push(format!("{label}：新規{}件・時刻変更{}件・保持{}件／乾燥マーク{}件・並べ替え{}件",
+                    let sort_skipped = count("sort_skipped=");
+                    let sort_warning = if sort_skipped == "0" { String::new() } else {
+                        format!("・並べ替え保留{sort_skipped}件（ログ確認）")
+                    };
+                    results.push(format!("{label}：新規{}件・時刻変更{}件・保持{}件／乾燥マーク{}件・並べ替え{}件{sort_warning}",
                         count("added="), count("updated_times="), count("preserved="),
                         count("drying_badges="), count("reordered=")));
                 } else {
