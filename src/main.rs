@@ -3,8 +3,7 @@
 compile_error!("excel-daily requires Windows and Microsoft Excel.");
 
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -19,6 +18,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, Unregister
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 mod hotkeys;
 mod status;
+mod log_housekeeping;
 use hotkeys::{HotkeyOptions,validate_hotkeys};
 
 const DAY_ID: i32 = 0x5101;
@@ -63,9 +63,7 @@ fn executable_dir() -> PathBuf {
 }
 fn log(dir: &Path, message: &str) {
     let path = dir.join("excel-daily.log");
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{:?}: {}", std::time::SystemTime::now(), message);
-    }
+    let _=log_housekeeping::append(&path,&format!("{:?}: {}",std::time::SystemTime::now(),message));
 }
 fn set_autostart(enabled: bool, exe: &Path) -> anyhow::Result<()> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -135,7 +133,11 @@ fn call_excel(dir: PathBuf, action: &'static str, busy: Arc<AtomicBool>, workboo
                     let label = if *shift == "auto" {
                         sheet_target.as_deref().unwrap_or("選択中のシート")
                     } else if *shift == "day" { "昼勤" } else { "夜勤" };
-                    results.push(format!("{label}：新規{}件・時刻変更{}件・保持{}件／乾燥マーク{}件・並べ替え{}件",
+                    let sort_skipped = count("sort_skipped=");
+                    let sort_warning = if sort_skipped == "0" { String::new() } else {
+                        format!("・並べ替え保留{sort_skipped}件（ログ確認）")
+                    };
+                    results.push(format!("{label}：新規{}件・時刻変更{}件・保持{}件／乾燥マーク{}件・並べ替え{}件{sort_warning}",
                         count("added="), count("updated_times="), count("preserved="),
                         count("drying_badges="), count("reordered=")));
                 } else {

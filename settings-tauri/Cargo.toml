@@ -1,6 +1,6 @@
 [package]
 name = "excel-daily-settings"
-version = "0.3.37"
+version = "0.3.38"
 edition = "2021"
 
 [features]

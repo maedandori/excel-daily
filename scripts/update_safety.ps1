@@ -77,3 +77,53 @@ function Get-ExcelDailyRibbonPlan {
  if($same){return @{replace=$false;reason='same_hash'}}
  return @{replace=$true;reason='changed_or_untracked'}
 }
+
+# Best effort: only the exact updater diagnostic log; never fail an update for logging.
+function Write-ExcelDailyBoundedUpdateLog {
+ [CmdletBinding()]
+ param([string]$Root,[string]$Message)
+ $path=Join-Path $Root 'excel-daily-updater.log'
+ $lock=$null
+ $f=$null
+ try {
+  $lock=[IO.File]::Open(($path+'.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  if(Test-Path -LiteralPath $path){
+   $item=Get-Item -LiteralPath $path -Force
+   if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return}
+  }
+  if($Message.Length -gt 16000){$Message=$Message.Substring(0,16000)}
+  $encoding=New-Object Text.UTF8Encoding($false)
+  $line=$encoding.GetBytes(((Get-Date).ToString('s')+' '+$Message+[Environment]::NewLine))
+  # Use one exclusive-writer stream. PowerShell 5.1 can coerce a null
+  # File.Replace backup argument to an empty path; no rename is needed here.
+  # A failed diagnostic write must never interrupt the actual updater.
+  $f=[IO.File]::Open($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
+  $bom=[byte[]]@(239,187,191)
+  if($f.Length+$line.Length+3 -gt 2MB){
+   $keep=[Math]::Min([long]1MB,$f.Length)
+   $null=$f.Seek(-$keep,[IO.SeekOrigin]::End)
+   $bytes=New-Object byte[] ([int]$keep)
+   $n=0
+   while($n -lt $bytes.Length){
+    $read=$f.Read($bytes,$n,$bytes.Length-$n)
+    if($read -eq 0){break}
+    $n+=$read
+   }
+   $start=0
+   if($keep -lt $f.Length){
+    while($start -lt $n -and $bytes[$start] -ne 10){$start++}
+    if($start -lt $n){$start++}
+   }
+   $null=$f.Seek(0,[IO.SeekOrigin]::Begin)
+   $f.Write($bom,0,$bom.Length)
+   $f.Write($bytes,$start,($n-$start))
+   $f.SetLength($f.Position)
+  }elseif($f.Length -eq 0){
+   $f.Write($bom,0,$bom.Length)
+  }
+  $null=$f.Seek(0,[IO.SeekOrigin]::End)
+  $f.Write($line,0,$line.Length)
+  $f.Flush()
+ }catch{Write-Verbose ('Diagnostic log write skipped: '+$_.Exception.Message)}
+ finally{if($f){$f.Dispose()};if($lock){$lock.Dispose()}}
+}

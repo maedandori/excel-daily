@@ -1,10 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{env, fs, io::Write, os::windows::process::CommandExt, path::{Path,PathBuf}, process::{Child,Command,Stdio}, sync::Mutex, time::{SystemTime,UNIX_EPOCH}};
+use std::{env, fs, os::windows::process::CommandExt, path::{Path,PathBuf}, process::{Child,Command,Stdio}, sync::Mutex, time::{SystemTime,UNIX_EPOCH}};
 use winreg::{enums::HKEY_CURRENT_USER,RegKey};
 #[path="../../src/hotkeys.rs"]
 mod hotkeys;
+#[path = "../../src/log_housekeeping.rs"] mod log_housekeeping;
 const VERSION:&str=env!("CARGO_PKG_VERSION");
 const NO_WINDOW:u32=0x08000000;
 const DEFAULT_CFG:&str=include_str!("../../settings.json");
@@ -107,7 +108,7 @@ fn log(root:&Path,msg:&str){
     if let Some(p)=env::var_os("LOCALAPPDATA"){paths.push(PathBuf::from(p).join("ExcelDaily").join("settings.log"))}
     for p in paths{
         if let Some(parent)=p.parent(){let _=fs::create_dir_all(parent);}
-        if let Ok(mut f)=fs::OpenOptions::new().create(true).append(true).open(p){let _=writeln!(f,"pid={} {}",std::process::id(),msg);}
+        let _=log_housekeeping::append(&p,&format!("pid={} {}",std::process::id(),msg));
     }
 }
 fn parse_cfg(raw:&str)->Result<Value,String>{

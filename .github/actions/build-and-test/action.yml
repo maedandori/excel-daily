@@ -71,6 +71,9 @@ runs:
       run: |
         .\tests\japanese-messages.test.ps1
         .\tests\update-safety.test.ps1
+    - name: Test bounded updater diagnostics and lock handling
+      shell: powershell
+      run: .\tests\log-housekeeping.test.ps1
     - name: Test 10 minute rounding in Windows PowerShell
       shell: powershell
       run: .\tests\round-time.test.ps1
