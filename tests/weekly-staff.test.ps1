@@ -21,3 +21,11 @@ $r.staff=@()
 $m=NewStaffMatrix $r 'day' '2026-12-14'
 if($null -ne $m[0,0]){throw 'empty week must clear cells'}
 Write-Output 'WEEKLY_STAFF_TESTS_OK'
+
+# The dedicated staff command must validate before Excel COM access.
+$staffUpdate=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'UpdateWeeklyStaff'},$true)
+if(!$staffUpdate){throw 'Staff update function missing'}
+$source=$staffUpdate.Extent.Text
+$validate=$source.IndexOf('NewStaffMatrix $response $shift $week')
+$open=$source.IndexOf('GetActiveObject("Excel.Application")')
+if($validate -lt 0 -or $open -lt 0 -or $validate -gt $open){throw 'Staff response must be validated before opening Excel'}

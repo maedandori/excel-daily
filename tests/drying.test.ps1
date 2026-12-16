@@ -119,7 +119,13 @@ $layout=@{machine='AY';start='AZ';duration='BA';rows=@(9)}
 if(!(TestDryingLayoutIsolation $null $cfg $layout 9 2 1)){throw 'Independent drying table must remain writable'}
 $script:bounds.AY9=$b
 if(TestDryingLayoutIsolation $null $cfg $layout 9 2 1){throw 'Drying must not touch a merged schedule cell'}
-if($main.IndexOf('GetValidatedDryingEntries @($script:DryingEntries)') -gt $main.IndexOf('GetActiveObject("Excel.Application")')){throw 'Drying must be prevalidated before opening Excel'}
+# Scope this assertion to the schedule execution path, not the isolated staff export function.
+$scheduleStart=$main.IndexOf('$events = @(FetchEvents $cfg $baseDir $Shift $DateOffset)')
+if($scheduleStart -lt 0){throw 'Schedule execution path missing'}
+$scheduleMain=$main.Substring($scheduleStart)
+$dryingValidation=$scheduleMain.IndexOf('GetValidatedDryingEntries @($script:DryingEntries)')
+$scheduleExcel=$scheduleMain.IndexOf('GetActiveObject("Excel.Application")')
+if($dryingValidation -lt 0 -or $scheduleExcel -lt 0 -or $dryingValidation -gt $scheduleExcel){throw 'Drying must be prevalidated before opening Excel'}
 if($main.IndexOf('MovePendingScheduleOrder $sheet $cfg $state $visiblePending') -gt $main.IndexOf('UpdateDryingTable -sheet')){throw 'Finish mold/color sorting before drying'}
 foreach($field in @('api_mold_count','api_color_count','api_drying_count','added_mold','added_color','added_drying','skipped_mold','skipped_color','drying_status')){
  if(!$main.Contains($field)){throw "Missing independent diagnostic $field"}
