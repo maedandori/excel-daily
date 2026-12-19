@@ -891,6 +891,8 @@ function NewStaffMatrix($response,[string]$shift,[string]$week){
   throw '担当者APIの応答が正しくありません。Excelは変更しません。'
  }
  $staff=@($response.staff)
+ # An empty history is not an explicit instruction to clear the worksheet.
+ if($staff.Count -eq 0){throw '今週の担当者データがありません。Excelは変更しません。'}
  if($staff.Count -gt 12){throw '担当者が12名を超えています。Excelは変更しません。'}
  $order=@(15,8,19,14,5,17,13,6,10,11,18,7,12,16)
  $names=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)

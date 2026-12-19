@@ -18,8 +18,9 @@ MustFail {NewStaffMatrix $r 'day' '2026-12-07'}
 $r.staff[0].machines=@(15,8,19,14,5,17,13)
 MustFail {NewStaffMatrix $r 'day' '2026-12-14'}
 $r.staff=@()
-$m=NewStaffMatrix $r 'day' '2026-12-14'
-if($null -ne $m[0,0]){throw 'empty week must clear cells'}
+MustFail {NewStaffMatrix $r 'day' '2026-12-14'}
+$r.staff=$null
+MustFail {NewStaffMatrix $r 'day' '2026-12-14'}
 Write-Output 'WEEKLY_STAFF_TESTS_OK'
 
 # The dedicated staff command must validate before Excel COM access.
