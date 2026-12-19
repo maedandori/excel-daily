@@ -2,6 +2,7 @@
     [Parameter(Mandatory=$true)][string]$Settings,
     [Parameter(Mandatory=$true)][ValidateSet("day","night","auto")][string]$Shift,
     [switch]$TimeOnly,
+    [switch]$StaffOnly,
     [ValidateRange(0,1)][int]$DateOffset=0,
     [string]$WorkbookFullName='',
     [string]$WorksheetName=''
@@ -872,7 +873,85 @@ function MovePendingScheduleOrder($sheet,$cfg,$state,[object[]]$pending){
  $script:ReorderedCount=$moves
 }
 
+
+# Staff export is isolated from schedule state, shapes and date-offset options.
+function ResolveStaffShift([string]$name){
+ $normalized=$name.Trim().Replace('　',' ')
+ if($normalized -ceq '1班 昼勤'){return 'day'}
+ if($normalized -ceq '1班 夜勤'){return 'night'}
+ throw '1班の昼勤または夜勤シートを選択してください。'
+}
+function CurrentStaffWeek([datetime]$utc=[DateTime]::UtcNow){
+ $date=$utc.AddMinutes(90).Date
+ $offset=([int]$date.DayOfWeek+6)%7
+ return $date.AddDays(-$offset).ToString('yyyy-MM-dd')
+}
+function NewStaffMatrix($response,[string]$shift,[string]$week){
+ if($response.ok -ne $true -or $response.group -cne 'A' -or $response.shift -cne $shift -or $response.week_start -cne $week -or $null -eq $response.staff){
+  throw '担当者APIの応答が正しくありません。Excelは変更しません。'
+ }
+ $staff=@($response.staff)
+ # An empty history is not an explicit instruction to clear the worksheet.
+ if($staff.Count -eq 0){throw '今週の担当者データがありません。Excelは変更しません。'}
+ if($staff.Count -gt 12){throw '担当者が12名を超えています。Excelは変更しません。'}
+ $order=@(15,8,19,14,5,17,13,6,10,11,18,7,12,16)
+ $names=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+ $matrix=New-Object 'object[,]' 12,7
+ for($i=0;$i -lt $staff.Count;$i++){
+  $row=$staff[$i];$name=[string]$row.name
+  if([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 120 -or !$names.Add($name)){throw '担当者名が正しくありません。'}
+  $machines=@($row.machines)
+  if($machines.Count -lt 1 -or $machines.Count -gt 6){throw '担当機が6台を超えているか無効です。Excelは変更しません。'}
+  $seen=@{}
+  foreach($m in $machines){
+   if([string]$m -notmatch '^(5|6|7|8|10|11|12|13|14|15|16|17|18|19)$' -or $seen.ContainsKey([int]$m)){throw '担当機のデータが正しくありません。'}
+   $seen[[int]$m]=$true
+  }
+  # Treat names as text, never Excel formulas.
+  $matrix[$i,0]=if($name -match "^[\s]*[=+\-@']"){"'"+$name}else{$name}
+  $j=1
+  foreach($m in $order){if($seen.ContainsKey($m)){$matrix[$i,$j]=[double]$m;$j++}}
+ }
+ return ,$matrix
+}
+function UpdateWeeklyStaff($cfg,[string]$workbook,[string]$worksheet,[string]$shift){
+ $url=[string]$cfg.data_source.api_url
+ if(-not (Test-ExcelDailyApiUri $url)){throw '担当者APIの接続先が正しくありません。'}
+ $token=Resolve-ExcelDailyToken ([string]$cfg.data_source.api_token)
+ if(!$token){throw 'Excel Daily用トークンを設定してください。'}
+ $week=CurrentStaffWeek
+ $uri=[Uri]$url
+ $requestUrl=$uri.GetLeftPart([UriPartial]::Authority)+'/api/excel-daily/staff?shift='+$shift
+ $http=Invoke-WebRequest -UseBasicParsing -Uri $requestUrl -Headers @{Authorization="Bearer $token"} -Method Get -TimeoutSec 15 -MaximumRedirection 0
+ if(!$http.RawContentStream){throw '担当者データを取得できませんでした。'}
+ $utf8=New-Object System.Text.UTF8Encoding($false,$true)
+ $response=$utf8.GetString($http.RawContentStream.ToArray()) | ConvertFrom-Json
+ $matrix=NewStaffMatrix $response $shift $week
+ $excel=[Runtime.InteropServices.Marshal]::GetActiveObject("Excel.Application")
+ $book=PickWorkbook $excel $cfg $workbook
+ $sheet=PickSheetExactly $book $worksheet
+ if($sheet.ProtectContents){throw 'シートが保護されています。Excelは変更しません。'}
+ $range=$sheet.Range('N9:T20')
+ foreach($cell in $range.Cells){
+  if($cell.MergeCells -or $cell.HasFormula){throw 'N9:T20に結合セルまたは数式があります。Excelは変更しません。'}
+ }
+ $old=$range.Value2
+ try{$range.Value2=$matrix}catch{
+  try{$range.Value2=$old}catch{throw '担当者表の更新と復元に失敗しました。保存せずに確認してください。'}
+  throw
+ }
+ Write-Output ('staff_count='+@($response.staff).Count)
+}
+
 $cfg = Get-Content -LiteralPath $Settings -Raw -Encoding UTF8 | ConvertFrom-Json
+if($StaffOnly){
+ if($Shift -ne "auto" -or !$WorkbookFullName -or !$WorksheetName -or $TimeOnly -or $DateOffset -ne 0){throw "担当者更新には対象シートが必要です。"}
+ $staffShift=ResolveStaffShift $WorksheetName
+ $lock=Join-Path (Split-Path -Parent $Settings) "excel-daily-recovery.lock"
+ if(Test-Path -LiteralPath $lock){throw "前回の更新が中断されました。Excelを確認してください。"}
+ UpdateWeeklyStaff $cfg $WorkbookFullName $WorksheetName $staffShift
+ return
+}
 if(-not [string]::IsNullOrWhiteSpace($WorksheetName)){
     if([string]::IsNullOrWhiteSpace($WorkbookFullName)){
         throw 'シートを指定する場合は更新対象のExcelファイルも指定してください。'

@@ -107,6 +107,7 @@ fn call_excel(dir: PathBuf, action: &'static str, busy: Arc<AtomicBool>, workboo
             .arg(&script).arg("-Settings").arg(&config).arg("-Shift").arg(shift)
             .creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null());
         if action == "refresh_times" { command.arg("-TimeOnly"); }
+        if action == "refresh_staff" { command.arg("-StaffOnly"); }
         if action == "tomorrow" { command.arg("-DateOffset").arg("1"); }
         if let Some(ref full_name) = workbook_target {
             command.arg(format!("-WorkbookFullName:{}", full_name));
@@ -121,6 +122,12 @@ fn call_excel(dir: PathBuf, action: &'static str, busy: Arc<AtomicBool>, workboo
                 log(&dir, &format!("{} action={} status={} stdout={} stderr={}",
                     shift, action, o.status, out.trim(), err.trim()));
                 if o.status.success() {
+                    if action == "refresh_staff" {
+                        let count = out.lines().find_map(|line| line.trim().strip_prefix("staff_count="))
+                            .filter(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit())).unwrap_or("0");
+                        results.push(format!("担当者：{count}名"));
+                        continue;
+                    }
                     let summary = out.lines().find(|line|line.contains("added=")).unwrap_or("");
                     let count = |name: &str| -> String {
                         summary.split(';').find_map(|part| {
@@ -439,6 +446,7 @@ fn run(dir: &Path) -> anyhow::Result<()> {
                     Some("day")=>Some("day"),
                     Some("night")=>Some("night"),
                     Some("refresh_times")=>Some("refresh_times"),
+                    Some("refresh_staff")=>Some("refresh_staff"),
                     Some("tomorrow")=>Some("tomorrow"),
                     _=>None,
                 };
@@ -463,7 +471,8 @@ fn run(dir: &Path) -> anyhow::Result<()> {
                     }
                     // Old XLLs may send a workbook with no sheet. Never
                     // silently fall back to both sheets after an upgrade.
-                    if (sheet_target.is_some() && workbook_target.is_none()) ||
+                    if (action == "refresh_staff" && (sheet_target.is_none() || workbook_target.is_none())) ||
+                        (sheet_target.is_some() && workbook_target.is_none()) ||
                         (workbook_target.is_some() &&
                          matches!(action,"all"|"refresh_times") && sheet_target.is_none()) ||
                         sheet_target.as_ref().is_some_and(|name|

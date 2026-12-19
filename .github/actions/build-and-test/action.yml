@@ -63,6 +63,9 @@ runs:
     - name: Test active worksheet only and shift auto detection
       shell: powershell
       run: .\tests\active-sheet.test.ps1
+    - name: Weekly staff export tests
+      shell: powershell
+      run: .\tests\weekly-staff.test.ps1
     - name: Test exact clicked workbook targeting
       shell: powershell
       run: .\tests\target-workbook.test.ps1

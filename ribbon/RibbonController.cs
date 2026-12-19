@@ -26,6 +26,8 @@ namespace ExcelDailyRibbon
                       imageMso='RefreshAll' getEnabled='IsCommandEnabled' onAction='OnUpdate'/>
                     <button id='refreshTime' label='時間更新' size='large'
                       imageMso='RefreshAll' getEnabled='IsCommandEnabled' onAction='OnUpdate'/>
+                    <button id='refreshStaff' label='担当者更新' size='large'
+                      imageMso='RefreshAll' getEnabled='IsCommandEnabled' onAction='OnUpdate'/>
                     <button id='tomorrow' label='翌日予定' size='large'
                       imageMso='RefreshAll' getEnabled='IsCommandEnabled' onAction='OnUpdate'/>
                   </group>
@@ -67,6 +69,15 @@ namespace ExcelDailyRibbon
                     {
                         var target = ActiveSheetTarget();
                         QueueAction("refresh_times", target.Item1, target.Item2);
+                        return;
+                    }
+                    case "refreshStaff":
+                    {
+                        var target = ActiveSheetTarget();
+                        string name = target.Item2.Trim().Replace("　", " ");
+                        if (name != "1班 昼勤" && name != "1班 夜勤")
+                            throw new InvalidOperationException("1班の昼勤または夜勤シートを選択してください。");
+                        QueueAction("refresh_staff", target.Item1, target.Item2);
                         return;
                     }
                     case "tomorrow":
@@ -164,6 +175,8 @@ namespace ExcelDailyRibbon
             if (!Version.TryParse(version, out parsed) || parsed.CompareTo(new Version(0, 3, 9)) < 0)
                 throw new InvalidOperationException("Excel Daily本体はv0.3.9以降が必要です。");
 
+            if (action == "refresh_staff" && parsed.CompareTo(new Version(0, 3, 39)) < 0)
+                throw new InvalidOperationException("担当者更新にはExcel Daily v0.3.39以降が必要です。");
             workbookFullName = SheetButtonContract.RequireSavedWorkbook(workbookFullName);
             string queue = Path.Combine(dir, "excel-daily-command.json");
             if (File.Exists(queue) || StatusUi.HasLiveBusyLock(dir))
