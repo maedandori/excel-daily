@@ -10,7 +10,7 @@ foreach($must in @(
 )){
  if(-not $source.Contains($must)){throw "Missing Stop shape contract: $must"}
 }
-foreach($name in @('MachineId','FindExistingSlot','GetScheduleBadgeLayout')){
+foreach($name in @('MachineId','GetScheduleRecoveryIdentity','GetScheduleRecoveryShift','FindRenumberedElapsedSlot','FindExistingSlot','GetScheduleBadgeLayout')){
  $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
  if(!$fn){throw "Function missing: $name"}
  Invoke-Expression $fn.Extent.Text
