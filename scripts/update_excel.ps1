@@ -141,11 +141,14 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
   $layout=GetScheduleBadgeLayout ([double]$cell.Width) ([double]$cell.Height) $machineWidth $tags.Count
   if($null -eq $layout){
    if($sampleId){throw 'サンプルShapeの表示領域が不足しています。'}
+   # A valid existing badge is safer than deleting it when the new
+   # combined layout cannot fit. Obsolete tags were already removed above.
+   $existingActive=$false
    foreach($tag in $tags){
-    try{$shape=$sheet.Shapes.Item("ExcelDaily_$($tag.key)Badge_${column}_${row}");if($shape.AlternativeText -eq $tag.marker){$shape.Delete()}}catch{}
+    try{$shape=$sheet.Shapes.Item("ExcelDaily_$($tag.key)Badge_${column}_${row}");if($shape.AlternativeText -eq $tag.marker){$existingActive=$true}}catch{}
    }
-   $cell.HorizontalAlignment=-4108
-   Write-Output "予定マークの表示幅が不足しています: $column$row"
+   if(!$existingActive){$cell.HorizontalAlignment=-4108}
+   Write-Output "予定マークの表示幅が不足しています: $column$row (existing active badges preserved)"
    return
   }
   $cell.HorizontalAlignment=-4131
@@ -1014,6 +1017,7 @@ foreach($sample in @($script:SampleEntries)){
 # drying input never blocks the native mold/color events.
 $apiDate=ShiftDate $Shift $DateOffset
 $apiMoldCount=@($usable|Where-Object{$_.kind -eq 'mold'}).Count
+$apiDryingBadgeCount=@($usable|Where-Object{$_.drying_required -eq $true}).Count
 $apiColorCount=@($usable|Where-Object{$_.kind -eq 'color'}).Count
 $apiDryingCount=@($script:DryingEntries|Where-Object{$_.shift -eq $Shift}).Count
 $dryingInputStatus='ok'
@@ -1024,7 +1028,7 @@ try {
     Write-Output "乾燥予定をスキップ: $($_.Exception.Message)"
     $script:DryingEntries=@()
 }
-Write-Output "api_date=$apiDate; api_shift=$Shift; api_mold_count=$apiMoldCount; api_color_count=$apiColorCount; api_stop_count=$($usableStops.Count); api_sample_count=$($usableSamples.Count); api_drying_count=$apiDryingCount; drying_input_status=$dryingInputStatus"
+Write-Output "api_date=$apiDate; api_shift=$Shift; api_mold_count=$apiMoldCount; api_drying_badge_count=$apiDryingBadgeCount; api_color_count=$apiColorCount; api_stop_count=$($usableStops.Count); api_sample_count=$($usableSamples.Count); api_drying_count=$apiDryingCount; drying_input_status=$dryingInputStatus"
 $excel = [Runtime.InteropServices.Marshal]::GetActiveObject("Excel.Application")
 if ($null -eq $excel) { throw "Excelが起動していません。" }
 $book = PickWorkbook $excel $cfg $WorkbookFullName
