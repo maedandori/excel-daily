@@ -141,11 +141,14 @@ function SetScheduleBadges($sheet,[string]$column,[int]$row,$event,$cfg){
   $layout=GetScheduleBadgeLayout ([double]$cell.Width) ([double]$cell.Height) $machineWidth $tags.Count
   if($null -eq $layout){
    if($sampleId){throw 'サンプルShapeの表示領域が不足しています。'}
+   # A valid existing badge is safer than deleting it when the new
+   # combined layout cannot fit. Obsolete tags were already removed above.
+   $existingActive=$false
    foreach($tag in $tags){
-    try{$shape=$sheet.Shapes.Item("ExcelDaily_$($tag.key)Badge_${column}_${row}");if($shape.AlternativeText -eq $tag.marker){$shape.Delete()}}catch{}
+    try{$shape=$sheet.Shapes.Item("ExcelDaily_$($tag.key)Badge_${column}_${row}");if($shape.AlternativeText -eq $tag.marker){$existingActive=$true}}catch{}
    }
-   $cell.HorizontalAlignment=-4108
-   Write-Output "予定マークの表示幅が不足しています: $column$row"
+   if(!$existingActive){$cell.HorizontalAlignment=-4108}
+   Write-Output "予定マークの表示幅が不足しています: $column$row (existing active badges preserved)"
    return
   }
   $cell.HorizontalAlignment=-4131
@@ -433,6 +436,76 @@ function CanAppendScheduleEvent($event,[bool]$past,[bool]$timeOnly) {
     return ($event.history_replay -eq $true -and $event.carryover -ne $true)
 }
 
+# An API change ID includes the schedule sequence, which can be renumbered
+# by MICS even when the same production order has not been replaced. Only
+# recover an elapsed managed row when every other ID component still agrees.
+function GetScheduleRecoveryIdentity([string]$id){
+    $parts=$id.Split(':')
+    if($parts.Count -ne 6 -or $parts[0] -notmatch '^(5|6|7|8|10|11|12|13|14|15|16|17|18|19)$' -or
+       $parts[1] -notin @('mold','color') -or !$parts[2] -or !$parts[5]){return ''}
+    return ($parts[0],$parts[1],$parts[2],$parts[4],$parts[5] -join ':')
+}
+function GetScheduleRecoveryShift([datetime]$when){
+    $date=$when.Date
+    if($when.TimeOfDay -lt [TimeSpan]::FromHours(7.5)){return ($date.AddDays(-1).ToString('yyyy-MM-dd')+'|night')}
+    if($when.TimeOfDay -lt [TimeSpan]::FromHours(19)){return ($date.ToString('yyyy-MM-dd')+'|day')}
+    return ($date.ToString('yyyy-MM-dd')+'|night')
+}
+function FindRenumberedElapsedSlot($sheet,$cfg,$event,$state,$book,[int]$start,[int]$step,[int]$count,
+                               [object[]]$incoming,$liveKeys,[datetime]$now,[datetime]$scheduled){
+    $identity=GetScheduleRecoveryIdentity ([string]$event.id)
+    if(!$identity -or $event.completed -eq $true){return 0}
+    $kind=[string]$event.kind
+    $tablePrefix="$($book.FullName)|$($sheet.Name)|"
+    $prefix=$tablePrefix+$kind+'|'
+    $oldEntries=@($state.GetEnumerator()|Where-Object{
+        ([string]$_.Key).StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
+        !$liveKeys.ContainsKey([string]$_.Key) -and
+        (GetScheduleRecoveryIdentity (([string]$_.Key).Substring($prefix.Length))) -ceq $identity
+    })
+    if(!$oldEntries.Count){return 0}
+    if($oldEntries.Count -ne 1 -or @($incoming|Where-Object{(GetScheduleRecoveryIdentity ([string]$_.id)) -ceq $identity}).Count -ne 1){return -1}
+    $entry=$oldEntries[0].Value
+    try{
+        $oldWhen=[datetime]::Parse([string]$entry.scheduled_at,[Globalization.CultureInfo]::InvariantCulture)
+        # Ordinary pending rows keep the established recovery rules.
+        if($oldWhen -gt $now){return 0}
+        if((GetScheduleRecoveryShift $oldWhen) -ne (GetScheduleRecoveryShift $scheduled)){return -1}
+        $row=[int]$entry.row
+        if($row -lt $start -or $row -ge ($start+$count*$step) -or (($row-$start)%$step) -ne 0){return -1}
+        $machineCol=if($kind -eq 'mold'){[string]$cfg.columns.mold_machine}else{[string]$cfg.columns.color_machine}
+        $timeCol=if($kind -eq 'mold'){[string]$cfg.columns.mold_time}else{[string]$cfg.columns.color_time}
+        if((MachineId (CellValue $sheet $machineCol $row)) -ne (MachineId ([string]$event.machine))){return -1}
+        $oldClock=([TimeSpan]::Parse((RoundEventTimeUp ($oldWhen.ToString('HH:mm'))))).ToString('hh\:mm')
+        if((ExcelTimeText $sheet $timeCol $row) -ne $oldClock){return -1}
+        if($sheet.ProtectContents -or $sheet.ProtectDrawingObjects){return -1}
+        $machineCell=ExcelCell $sheet $machineCol $row
+        $timeCell=ExcelCell $sheet $timeCol $row
+        if($machineCell.HasFormula -or $timeCell.HasFormula -or ($machineCell.Row -eq $timeCell.Row -and $machineCell.Column -eq $timeCell.Column)){return -1}
+        # A moved sample/stop or any other managed identity on the same
+        # physical side of the sheet is not ours to overwrite.
+        foreach($other in $state.GetEnumerator()){
+            if($other.Key -eq $oldEntries[0].Key -or [int]$other.Value.row -ne $row -or
+               !([string]$other.Key).StartsWith($tablePrefix,[StringComparison]::OrdinalIgnoreCase)){continue}
+            $otherKind=(([string]$other.Key).Substring($tablePrefix.Length).Split('|'))[0]
+            if(($kind -eq 'mold' -and $otherKind -in @('mold','sample','stop')) -or ($kind -eq 'color' -and $otherKind -eq 'color')){return -1}
+        }
+        if($kind -eq 'mold'){
+            foreach($tag in @('Stop','Sample')){
+                $badge=$null
+                try{$badge=$sheet.Shapes.Item("ExcelDaily_${tag}Badge_${machineCol}_${row}")}catch{}
+                if($null -ne $badge){return -1}
+            }
+        }else{
+            foreach($pair in @(@([string]$cfg.columns.color_before,[string]$event.color_before),@([string]$cfg.columns.color_after,[string]$event.color_after))){
+                if($pair[0] -and $pair[1] -and (CellValue $sheet $pair[0] $row).Trim() -ne $pair[1].Trim()){return -1}
+            }
+        }
+        # The existing adoption caller still checks completion marks before
+        # touching COM cells and replaces the old state key atomically.
+        return $row
+    }catch{return -1}
+}
 function FindExistingSlot($sheet,$cfg,$event,$state,$book,[int]$start,[int]$step,[int]$count,
                           [object[]]$ordered,[datetime]$now,[datetime]$scheduled,[bool]$carryover) {
     $kind=[string]$event.kind
@@ -496,6 +569,8 @@ function FindExistingSlot($sheet,$cfg,$event,$state,$book,[int]$start,[int]$step
             else{$stale[$r]=$true}
         }
     }
+    $renumbered=FindRenumberedElapsedSlot $sheet $cfg $event $state $book $start $step $count $incoming $liveKeys $now $scheduled
+    if($renumbered -ne 0){return $renumbered}
     $candidates=@()
     $unresolved=$false
     for($i=0;$i -lt $count;$i++) {
@@ -942,6 +1017,7 @@ foreach($sample in @($script:SampleEntries)){
 # drying input never blocks the native mold/color events.
 $apiDate=ShiftDate $Shift $DateOffset
 $apiMoldCount=@($usable|Where-Object{$_.kind -eq 'mold'}).Count
+$apiDryingBadgeCount=@($usable|Where-Object{$_.drying_required -eq $true}).Count
 $apiColorCount=@($usable|Where-Object{$_.kind -eq 'color'}).Count
 $apiDryingCount=@($script:DryingEntries|Where-Object{$_.shift -eq $Shift}).Count
 $dryingInputStatus='ok'
@@ -952,7 +1028,7 @@ try {
     Write-Output "乾燥予定をスキップ: $($_.Exception.Message)"
     $script:DryingEntries=@()
 }
-Write-Output "api_date=$apiDate; api_shift=$Shift; api_mold_count=$apiMoldCount; api_color_count=$apiColorCount; api_stop_count=$($usableStops.Count); api_sample_count=$($usableSamples.Count); api_drying_count=$apiDryingCount; drying_input_status=$dryingInputStatus"
+Write-Output "api_date=$apiDate; api_shift=$Shift; api_mold_count=$apiMoldCount; api_drying_badge_count=$apiDryingBadgeCount; api_color_count=$apiColorCount; api_stop_count=$($usableStops.Count); api_sample_count=$($usableSamples.Count); api_drying_count=$apiDryingCount; drying_input_status=$dryingInputStatus"
 $excel = [Runtime.InteropServices.Marshal]::GetActiveObject("Excel.Application")
 if ($null -eq $excel) { throw "Excelが起動していません。" }
 $book = PickWorkbook $excel $cfg $WorkbookFullName

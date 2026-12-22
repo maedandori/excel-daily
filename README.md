@@ -517,3 +517,7 @@ Agent, Settings (including per-user fallback) and updater keep recent diagnostic
 ## ed0.3.38 — Shift handover order
 
 Excel time cells containing a full date/time serial but displaying a clock are now recognized when reordering both schedule tables. The existing night-shift date mapping and managed badge/state relocation remain in place. Unsafe rows are preserved, with `schedule_sort_skip` reasons in the agent log and a hold count in the Excel status bar. No additional backend requests. Validate the actual workbook in Excel 2019 after installation.
+
+
+### 2026-12-23 — delayed schedule row recovery (pending validation)
+Machine 14 was reported unchanged at approximately 04:00 in Excel while Machine-Control showed 07:15; the row was not marked complete, and both Ribbon and keyboard refresh failed. Confirmed source-level exclusion: a stale ID whose original clock is elapsed cannot be adopted by the legacy heuristic. A revised ID with only its sequence renumbered can now recover a single previously managed row in the same shift, if the machine, kind, order, tool/mold, previous rounded visible time and color labels agree and other row ownership/protection checks pass. The normal completion-mark guard still applies; unknown/duplicate identities, other shifts, formulas, manual edits and marked rows remain protected. No API polling or schema changes. The exact live machine-14 ID and API payload are not verified; Windows CI and real Excel verification are pending. Release requires a new version and explicit approval.
