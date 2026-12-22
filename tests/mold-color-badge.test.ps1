@@ -42,7 +42,7 @@ if($duplicates.Count){throw 'Ambiguous row identities must not move'}
 Write-Output 'PENDING_ORDER_TESTS_OK'
 
 # Simulate machine-6 with missing/stale metadata, without installed Excel.
-foreach($name in @('MachineId','TimeStillPending','FindExistingSlot','SetScheduleRowIdentity','CanAppendScheduleEvent','CanRefreshTrackedTime')){
+foreach($name in @('MachineId','TimeStillPending','GetScheduleRecoveryIdentity','GetScheduleRecoveryShift','FindRenumberedElapsedSlot','FindExistingSlot','SetScheduleRowIdentity','CanAppendScheduleEvent','CanRefreshTrackedTime')){
  $fn=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
  if(!$fn){throw "Missing $name"}
  Invoke-Expression $fn.Extent.Text
@@ -73,6 +73,46 @@ $state[$prefix+'other']=@{row=9;scheduled_at='2026-11-25T12:00:00'}
 if((FindExistingSlot $sheet $cfg $event $state $book 9 2 12 @($event,$other) $now $when $false) -ne 0){throw 'Distinct scheduled order remains eligible for a separate row'}
 if($source -match 'if \(\$TimeOnly -and -not \$previous\)'){throw 'Time-only must recover missing row identity'}
 Write-Output 'ROW_IDENTITY_RECOVERY_TESTS_OK'
+
+# Machine 14: an elapsed 04:00 row is still unfinished and the current
+# order was renumbered by MICS, with the new ETA rounded to 07:20.
+. (Join-Path $PSScriptRoot '../scripts/round_time.ps1')
+function ExcelCell($sheet,$column,$row){
+    return [pscustomobject]@{Row=$row;Column=$column;HasFormula=$false}
+}
+$sheet=@{Name='night';AN9='14';AO9='04:00';AR11='14';AS11='04:00';AU11='白';AW11='黒'}
+$now=[datetime]'2026-12-23T06:45:00'
+$when=[datetime]'2026-12-23T07:15:00'
+foreach($kind in @('mold','color')){
+    $row=if($kind -eq 'mold'){9}else{11}
+    $timeColumn=if($kind -eq 'mold'){'AO9'}else{'AS11'}
+    $prefix="$($book.FullName)|night|$kind|"
+    $oldId="14:${kind}:K123:2:TOOL:M14"
+    $newId="14:${kind}:K123:5:TOOL:M14"
+    $event=[pscustomobject]@{id=$newId;kind=$kind;machine='14';time='07:20';scheduled_at=$when.ToString('s');completed=$false;color_before='白';color_after='黒'}
+    $state=@{}
+    $state[$prefix+$oldId]=@{row=$row;scheduled_at='2026-12-23T04:00:00'}
+    if((FindExistingSlot $sheet $cfg $event $state $book 9 2 12 @($event) $now $when $false) -ne $row){throw "Machine 14 $kind renumbered elapsed row must be reused"}
+    $sheet[$timeColumn]='04:10'
+    if((FindExistingSlot $sheet $cfg $event $state $book 9 2 12 @($event) $now $when $false) -ne -1){throw 'Manually changed time must remain protected'}
+    $sheet[$timeColumn]='04:00'
+    $duplicate=[pscustomobject]@{id="14:${kind}:K123:6:TOOL:M14";kind=$kind;machine='14';time='07:25'}
+    if((FindExistingSlot $sheet $cfg $event $state $book 9 2 12 @($event,$duplicate) $now $when $false) -ne -1){throw 'Repeated order identities must not be guessed'}
+    $event.id="14:${kind}:OTHER:5:TOOL:M14"
+    if((FindExistingSlot $sheet $cfg $event $state $book 9 2 12 @($event) $now $when $false) -ne -1){throw 'Different elapsed order must remain protected'}
+    $event.id=$newId
+    $event.completed=$true
+    if((FindExistingSlot $sheet $cfg $event $state $book 9 2 12 @($event) $now $when $false) -ne -1){throw 'Completed event must remain protected'}
+    $event.completed=$false
+    if((FindExistingSlot $sheet $cfg $event $state $book 9 2 12 @($event) $now ([datetime]'2026-12-23T08:00:00') $false) -ne -1){throw 'Other shift must not overwrite prior shift'}
+    SetScheduleRowIdentity $state ($prefix+$newId) $prefix $row ($when.ToString('s'))
+    if($state.Count -ne 1 -or $state.ContainsKey($prefix+$oldId)){throw 'Old identity must be replaced without duplicates'}
+}
+if($source -notmatch 'if\(TestScheduleRowMarked \$sheet \$machineCol \$timeCol \$adopt\)'){throw 'Recovered row must still honor completion marks'}
+if((GetScheduleRecoveryShift ([datetime]'2026-12-22T23:50:00')) -ne (GetScheduleRecoveryShift ([datetime]'2026-12-23T07:15:00'))){throw 'Night shift crosses midnight'}
+if((GetScheduleRecoveryShift ([datetime]'2026-12-23T09:00:00')) -ne (GetScheduleRecoveryShift ([datetime]'2026-12-23T18:30:00'))){throw 'Same daytime shift'}
+Write-Output 'RENUMBERED_ELAPSED_ROW_TESTS_OK'
+
 
 # Verify badge geometry for one, two and three tags, including narrow cells.
 $fn=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'GetScheduleBadgeLayout'},$true)
