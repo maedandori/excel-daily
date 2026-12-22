@@ -132,6 +132,35 @@ if($source -notmatch '\$top\+=\$layout\.step'){throw 'Badge rendering must advan
 if($source -match '\$left\+=\$width\+1'){throw 'Horizontal stacking must be removed'}
 Write-Output 'VERTICAL_BADGE_LAYOUT_TESTS_OK'
 
+# A resize / combined badge layout failure must not delete the active drying
+# shape. A worker explicitly saying drying_required=false still removes it.
+& {
+    foreach($name in @('SetScheduleBadges','GetSampleBadgeId')){
+        $fn=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
+        if(!$fn){throw "Missing $name"}
+        Invoke-Expression $fn.Extent.Text
+    }
+    $TimeOnly=$false
+    $badge=[pscustomobject]@{AlternativeText='ExcelDaily managed drying badge';Deleted=$false}
+    $badge|Add-Member ScriptMethod Delete {$this.Deleted=$true}
+    $shapes=[pscustomobject]@{Badge=$badge}
+    $shapes|Add-Member ScriptMethod Item {param($name) if($name -eq 'ExcelDaily_DryingBadge_AN_9'){return $this.Badge};throw 'Missing'}
+    $sheet=[pscustomobject]@{Shapes=$shapes}
+    $cell=[pscustomobject]@{MergeCells=$false;Width=18;Height=10;Font=[pscustomobject]@{Size=10};HorizontalAlignment=-4131}
+    function ExcelCell($sheet,$col,$row){return $cell}
+    function GetScheduleDryingBadge($event,$cfg,$entries){
+        if($event.drying_required){return @{key='Drying';marker='ExcelDaily managed drying badge';label='乾燥';short='乾'}}
+    }
+    $event=[pscustomobject]@{kind='mold';machine='14';drying_required=$true}
+    SetScheduleBadges $sheet 'AN' 9 $event $cfg
+    if($badge.Deleted -or $cell.HorizontalAlignment -ne -4131){throw 'Active drying badge must survive failed layout'}
+    $event.drying_required=$false
+    SetScheduleBadges $sheet 'AN' 9 $event $cfg
+    if(!$badge.Deleted){throw 'Explicitly obsolete managed drying badge must still be removed'}
+}
+Write-Output 'DRYING_BADGE_LAYOUT_RECOVERY_TESTS_OK'
+
+
 # Regression from company screenshot: 23:20 (finished), 03:30, 04:50, 04:00.
 foreach($name in @('VisibleScheduleDate','GetVisiblePendingSchedule')){
  $fn=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
